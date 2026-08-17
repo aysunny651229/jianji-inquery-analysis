@@ -1,0 +1,76 @@
+{
+  "schema_version": "4.0",
+  "delivery_enabled": true,
+  "authorization_mode": "standing_active",
+  "standing_authorized_at_beijing": "2026-08-13T23:00:00+08:00",
+  "routing_policy_effective_scope": "next_new_frozen_window_run_only_no_historical_regeneration_or_resend",
+  "authorization_scope": "V4-3 formal internal PDFs routed to the sales group and group_1 through group_5 after all per-file final gates pass",
+  "require_per_run_user_confirmation": false,
+  "delivery_id_formula": "SHA256(run_id|slot|audience|basename|pdf_sha256)",
+  "unknown_result_policy": "do_not_auto_retry",
+  "legacy_receipt_policy": "RECEIPT_LEGACY_UNVERIFIED_do_not_auto_resend",
+  "send_url_template": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key={ENV_VALUE}",
+  "upload_url_template": "https://qyapi.weixin.qq.com/cgi-bin/webhook/upload_media?key={ENV_VALUE}&type=file",
+  "filename_policy": "multipart filename must equal local final PDF basename; preserve Chinese filename; no preview or visible version suffix",
+  "routing_precedence": [
+    "excluded_no_report",
+    "external_AA_A_B_C_to_sales_group",
+    "supply_C1_to_group_5",
+    "supply_AA_A_B_C_by_product"
+  ],
+  "routing_exceptions": {
+    "carbonization_activation_regeneration_solid_waste_AA_A_B_C": "dual_three_part_reports_without_full_nine_chapter_research; supply_to_group_3",
+    "all_C1": "supply_only_three_part_report_without_full_nine_chapter_research; supply_to_group_5",
+    "non_special_C": "dual_three_part_reports_without_full_nine_chapter_research; supply_by_product_group"
+  },
+  "targets": [
+    {
+      "slot": "sales_group",
+      "environment_variable": "OKKI_WECHAT_WEBHOOK_KEY",
+      "audience": "AA/A/B/C级外销员版PDF",
+      "enabled": true,
+      "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
+      "binding_verification_basis": "user_confirmed_mapping_and_successful_delivery"
+    },
+    {
+      "slot": "group_1",
+      "environment_variable": "CEMENT_WECHAT_WEBHOOK_KEY",
+      "audience": "供应链技术版AA/A/B/C级水泥、SCM、骨料、仓储及升级改造",
+      "enabled": true,
+      "binding_verified_at_beijing": "2026-08-17T00:00:00+08:00",
+      "binding_verification_basis": "user_confirmed_mapping"
+    },
+    {
+      "slot": "group_2",
+      "environment_variable": "LIME_WECHAT_WEBHOOK_KEY",
+      "audience": "供应链技术版AA/A/B/C级钙镁产业链",
+      "enabled": true,
+      "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
+      "binding_verification_basis": "user_confirmed_mapping_and_successful_delivery"
+    },
+    {
+      "slot": "group_3",
+      "environment_variable": "TAN_WECHAT_WEBHOOK_KEY",
+      "audience": "供应链技术版AA/A/B/C级碳化、活化、再生、固废及相关外热窑",
+      "enabled": true,
+      "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
+      "binding_verification_basis": "user_confirmed_mapping; solid_waste_route_added_on_2026-08-14"
+    },
+    {
+      "slot": "group_4",
+      "environment_variable": "CONCRETE_WECHAT_WEBHOOK_KEY",
+      "audience": "供应链技术版AA/A/B/C级混凝土、通用非核心及通用MRO",
+      "enabled": true,
+      "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
+      "binding_verification_basis": "user_confirmed_mapping_and_successful_delivery"
+    },
+    {
+      "slot": "group_5",
+      "environment_variable": "C_LEVEL_WECHAT_WEBHOOK_KEY",
+      "audience": "供应链询盘汇总及仅C1级供应链技术版三段式询盘分析报告（不运行完整九章）",
+      "enabled": true,
+      "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
+      "binding_verification_basis": "user_confirmed_mapping_and_successful_delivery"
+    }
+  ]
+}
