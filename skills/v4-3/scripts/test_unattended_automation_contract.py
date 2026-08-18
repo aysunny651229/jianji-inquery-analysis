@@ -19,12 +19,21 @@ def test_fast_health_check_is_cached_and_bounded():
     assert "同一触发内复用" in ALL
 
 
-def test_browser_recovery_has_two_bounded_levels_then_ends_run():
-    for marker in ("RECOVER_LEVEL_1", "RECOVER_LEVEL_2"):
-        assert marker in ALL
-    assert "RECOVER_LEVEL_3" not in ALL
-    assert "新专属标签仍连续 10 秒无响应" in ALL
-    assert "结束本次任务" in ALL
+def test_browser_work_has_no_fixed_total_time_cutoff():
+    assert "浏览器活动预算默认 12 分钟" not in ALL
+    assert "每次浏览器活动预算默认 12 分钟" not in ALL
+    assert "不设置固定的浏览器总活动时长上限" in MAIN
+    assert "持续运行直至 `RUN_COMPLETE`" in ALL
+    assert "运行锁防止并发" in ALL
+    assert "每个阶段完成后立即原子落盘" in ALL
+
+
+def test_browser_recovery_focuses_and_rebuilds_each_dedicated_role_at_most_once():
+    assert "专属标签 10 秒有界恢复合同" in ALL
+    assert "前台聚焦" in ALL
+    assert "最多重建一次" in ALL
+    assert "不得循环刷新或无限新建" in ALL
+    assert "结束本次触发" in ALL
 
 
 def test_human_review_blocks_new_windows_until_previous_run_has_auditable_terminal_state():

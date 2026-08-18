@@ -5,7 +5,7 @@ description: Use when processing, resuming, auditing, repairing, or automating b
 
 # OKKI 建机询盘分析 V4-3（自动化运行规范）
 
-本技能以“可恢复、可审计、不可越权”为前提，自动处理正常询盘；登录、验证码、主体冲突、明确制裁命中等异常自动留痕并暂停，不伪造完成。详细排版见 `references/email-body-layout.md`，Ghazanfar 规范模板见 `references/ghazanfar-report-template.md`，尽调与交付细则见 `references/deep-background-and-delivery.md`，GPT 网页背调原文采集与 Part 3 合并见 `references/gpt-part2.md`，稳定输出、缓存、幂等与安全并发见 `references/stability-and-efficiency.md`。每次正式运行先使用 `scripts/runtime_state.py` 和本地 SQLite 微型数据库建立并维护跨任务邮件索引、任务完成状态与连续窗口边界；本文件、五份引用文件及脚本共同构成唯一规则源。本文件优先于引用文件，机器状态迁移以脚本和 SQLite 约束为准。
+本技能以“可恢复、可审计、不可越权”为前提，自动处理正常询盘；登录、验证码、主体冲突、明确制裁命中等异常自动留痕并暂停，不伪造完成。详细排版见 `references/email-body-layout.md`，Ghazanfar 规范模板见 `references/ghazanfar-report-template.md`，尽调与交付细则见 `references/deep-background-and-delivery.md`，GPT 网页背调原文采集与 Part 3 合并见 `references/gpt-part2.md`，供应链附件翻译、脱敏、合并与成组交付见 `references/attachment-processing.md`，稳定输出、缓存、幂等与安全并发见 `references/stability-and-efficiency.md`。每次正式运行先使用 `scripts/runtime_state.py` 和本地 SQLite 微型数据库建立并维护跨任务邮件索引、任务完成状态与连续窗口边界；本文件、六份引用文件及脚本共同构成唯一规则源。本文件优先于引用文件，机器状态迁移以脚本和 SQLite 约束为准。
 
 ## 1. 不可突破的边界
 
@@ -28,28 +28,29 @@ description: Use when processing, resuming, auditing, repairing, or automating b
 | `RATING_REVIEW_QUEUE` | 对评级边界客户调用 Chat 背调事实，由 Codex 核验证据并重算终评 | `FINAL_GRADE_READY` 或明确 `PENDING(reason)` | 其他非边界邮件 |
 | `RESEARCH_QUEUE` | 官网、主体、项目、联系人、风险公开研究；终评前可进入评级事实包，终评后仅服务报告和销售动作 | 事实包完成或明确复核原因已记录 | 新邮件扫描 |
 | `GPT_PART3_QUEUE` | 在指定 GPT 对话中逐客户提问、轮询、复制原文、暂存并建立 PDF 映射 | 全部计划客户均为 `CAPTURED` 或 `PENDING(reason)` | 非评级边界邮件的 `MAIL_CLOSURE`、其他已闭环邮件 |
+| `ATTACHMENT_QUEUE` | 对有效询盘的安全附件执行下载、提取/OCR、中文翻译、供应链脱敏、逐附件渲染及同客户合并 | 安全且应处理附件均 `VALIDATED`，压缩件 `EXCLUDED_COMPRESSED`，危险件 `QUARANTINED`；合并件完成映射与终检 | 无附件客户、其他已就绪报告 |
 | `REPORT_QUEUE` | 双受众三段式报告、条件式内部九章研究、Part 2 决策摘要、GPT Part 3、PDF、隐私、水印与版式终检 | 单份为 `ready` 或 `pending(reason)` | 其他已就绪报告 |
-| `TAB_CLOSURE` | 登记并关闭本次 `run_id` 创建的 OKKI/GPT 专属标签，逐个核验标签 ID 已不存在 | 全部登记目标均有 `CLOSED_AND_ABSENT/ALREADY_ABSENT` 证据，状态为 `DEDICATED_TABS_CLOSED` | 已冻结快照的本地 PDF 构建 |
 | `DELIVERY_QUEUE` | 路由、上传、发送、回执、去重 | `SEND_SUCCEEDED`、`PENDING` 或 `UNKNOWN` | 其他目标群或文件 |
 | `HUMAN_REVIEW_QUEUE` | 隔离经有界自动恢复仍无法安全处理的稳定 ID、主体冲突、验证码、确证制裁命中或写回未知项 | 人工复核后回到原 `run_id` 闭环，或取得可审计终态 | 同一任务内与异常 ID 无关联的已闭环客户报告与已就绪交付 |
 
 - `X=Y` 只表示本窗口 `Y` 清单中的收件箱邮件闭环完成，并冻结本窗口的正式报告清单；不等于所有报告或交付已经完成。
 - 有属于 `Y` 的可自动恢复 `PENDING` 时，先按最早 `run_id` 恢复；达到有界重试阈值、需要登录/验证码/授权、身份不能唯一、主体或关键事实冲突、确证制裁命中、写回结果未知的稳定 ID 转入 `HUMAN_REVIEW_QUEUE`，原窗口记为 `PARTIAL_CLOSED`。`PARTIAL_CLOSED` 不等于 `X=Y`，不得生成或交付该窗口汇总，也不得开始后续任务窗口；同一任务内与异常 ID 无关联且已经闭环的客户报告仍可按客户级闸门推进。新窗口不得覆盖、改写或重新计入旧窗口 Y。冻结前已删除或离开收件箱的邮件不构成待恢复项。
 - 报告、背调和交付不得回写 OKKI 的评级、标签、文件夹或未读状态。
-- 台账至少持久化：`run_id`、Start、End、`in_scope_inbox_at_freeze`、Y、X、每封 `mail_id`、身份依据、当前队列状态、错误、健康检查次数、评级及证据、报告清单与 SHA-256、交付 ID、回执和重试次数。每次状态变化立即落盘。
+- 台账至少持久化：`run_id`、Start、End、`in_scope_inbox_at_freeze`、Y、X、每封 `mail_id`、身份依据、当前队列状态、错误、健康检查次数、评级及证据、附件作业与逐阶段路径/哈希、报告清单与 SHA-256、交付 ID、回执和重试次数。每次状态变化立即落盘。
 - `GPT_PART3_QUEUE` 通常不阻塞邮件闭环；仅当某邮件已进入 `RATING_REVIEW_QUEUE` 时，该客户的 Chat 背调事实必须在终评和 OKKI 写回前完成或明确转人工复核。非边界客户在全部正文已缓存、D/E/N 已删除并核验、客户身份与 `report_plan` 已冻结、GPT 输入资料包已持久化后，无需等待 `X=Y` 即可启动 GPT。某客户的同一客户全部来源邮件均已 `CLOSED`、身份唯一、与隔离 ID 无关联且报告输入冻结后，记为 `CUSTOMER_READY`；该客户双受众报告可独立生成、终检、审批和交付。窗口汇总仍以 X=Y 为闸门。对应客户没有完整、已核验的 GPT 原文时，其客户级 PDF 必须保持 `PENDING(reason=GPT_PART3_UNAVAILABLE)`，不得交付。
 
 ### 唯一机器状态合同
 
 - 邮件固定状态链为 `DISCOVERED → ID_FROZEN → BODY_CACHED → PROVISIONAL_GRADED → FINAL_GRADE_READY → WRITE_INTENT_SAVED/DELETE_INTENT_SAVED → WRITE_STARTED/DELETE_STARTED → CLOSED`。点击结果无法核验时只进入 `WRITE_UNKNOWN/DELETE_UNKNOWN`；恢复后的第一动作必须是按稳定 `mail_id` 只读核验现状，不得再次盲点。登录、身份、主体或安全问题进入 `HUMAN_REVIEW`。
 - GPT 固定状态链为 `READY_TO_SUBMIT → SUBMITTED → GENERATING → COPY_READY → CAPTURED`；失败进入带原因的 `PENDING`。同一 `gpt_job_id + prompt_sha256 + source_mail_ids` 只登记、提交一次。
+- 安全附件固定状态链为 `DISCOVERED → SAFETY_CHECKED → DOWNLOADED → EXTRACTED → TRANSLATED → REDACTED → RENDERED → VALIDATED`；压缩件进入 `EXCLUDED_COMPRESSED`，危险件进入 `QUARANTINED`，其他失败进入带原因的 `PENDING`。同一 `attachment_job_id + source_sha256 + source_mail_id` 只登记一次。
 - 报告固定状态链为 `PLANNED → CUSTOMER_READY → SNAPSHOT_FROZEN → BUILT → VALIDATED → APPROVED_FOR_DELIVERY → DELIVERED`；失败进入带原因的 `PENDING`。企业微信的审批、路由、上传和发送合同继续只按第 7、8 章执行，不得由运行状态脚本改变。
-- 专属标签关闭状态固定为 `NOT_REGISTERED → DEDICATED_TABS_OPEN → DEDICATED_TABS_CLOSED`。每次新建或重建专属标签后，立即通过 `scripts/runtime_state.py register-dedicated-tabs` 登记标签 ID、角色和 `owner_run_id`；关闭并重新枚举确认该 ID 不存在后，才可通过 `record-tab-closed` 写入关闭证据。不得人工编辑台账或用自然语言声称已关闭。
+- 浏览器页面准备状态由 `browser_page_gate` 记录：策略固定为 `DEDICATED_TABS_ONE_PER_ROLE`，OKKI 与 GPT 初始均为 `NOT_PREPARED`；完成“前台聚焦 → 聚焦确认 → 刷新 → 等待 2 秒 → 轻量检测”后才记为 `PAGE_READY`。该状态只证明本段连续操作开始前页面已准备，不替代邮件写回核验或 GPT 回答完成检测。
 - 每次状态迁移必须通过 `scripts/runtime_state.py` 校验并原子写入 UTF-8 JSON；不得跳级、倒退或用自然语言状态替代。已经 `CLOSED/CAPTURED/DELIVERED` 的对象不得重复执行外部动作。
 
 ### SQLite 跨任务防重复合同
 
-- 为保持 V4-2 到 V4-3 的跨版本防重复连续性，元数据数据库继续固定为 `output/okki-runs/v42_mail_index.sqlite3`，不得新建平行数据库。数据库仍只设五张表：`runs` 记录窗口与任务状态；`mails` 以稳定 `mail_id` 为主键，记录正文 SHA-256、读取状态、最终处理结果及总体状态；`background_jobs` 记录来源邮件、GPT提交/采集状态及原文文件路径；`reports` 记录来源邮件ID列表、报告名称、受众、PDF路径、SHA-256、指纹和状态；`deliveries` 记录报告目标群、交付ID、回执路径和发送状态。专属标签关闭证据保存在对应 `run_ledger.json`，不增加第六张表。
+- 为保持 V4-2 到 V4-3 的跨版本防重复连续性，元数据数据库继续固定为 `output/okki-runs/v42_mail_index.sqlite3`，不得新建平行数据库。数据库仍只设五张表：`runs` 记录窗口与任务状态；`mails` 以稳定 `mail_id` 为主键，记录正文 SHA-256、读取状态、最终处理结果及总体状态；`background_jobs` 以 `job_type` 区分 GPT 与 `ATTACHMENT_TRANSLATION`，记录来源邮件、阶段状态、输入哈希及产物路径；`reports` 同时记录询盘报告和 `ATTACHMENT_BUNDLE` 的名称、受众、来源ID、PDF路径、SHA-256、指纹和状态；`deliveries` 记录每个报告/附件合并件的目标群、交付ID、回执路径和发送状态。页面准备状态保存在对应 `run_ledger.json`，不增加第六张表。
 - 数据库只保存状态、关联关系、名称、路径和必要哈希，不保存邮件正文、GPT回复正文、PDF二进制内容或企业微信回执正文。完整正文、GPT原文、PDF和回执文件继续留在各任务运行目录；数据库中的路径只用于定位这些文件。
 - `report_mails` 不单独建表；多封来源邮件以 `reports.source_mail_ids` 的稳定ID列表保存。每封邮件查询必须一次返回 `NEW / IN_PROGRESS / PROCESSED`，并同时给出背调、报告路径及企业微信交付状态，足以判断下一步应跳过、恢复还是新处理。
 - 每次在收件箱发现稳定 `mail_id` 后、打开正文或执行任何背调和写动作之前，必须先运行 `python -X utf8 scripts/runtime_state.py lookup-mail --runs-root <output/okki-runs> --mail-id <mail_id>`。返回 `NEW` 才可进入新邮件流程；返回 `IN_PROGRESS` 必须恢复原 `run_id` 尚未完成的步骤；返回 `PROCESSED` 必须直接跳过，不得重复读取、背调、生成或推送。
@@ -61,45 +62,43 @@ description: Use when processing, resuming, auditing, repairing, or automating b
 - 终评后先按等级与产品族裁剪下游研究：D/E/N 不进入报告；AA/A/B/C 均生成外销员版和供应链技术版三段式报告，其中普通产品 AA/A/B 完整运行内部九章，其余 AA/A/B/C 按本节产品规则决定研究深度；C1 只生成供应链技术版三段式报告且不运行完整九章。碳化、活化、再生、固废及相关外热窑的 AA/A/B/C 不运行完整九章。不得先做无用研究再删除。
 - 同一实体使用 `ENTITY_EVIDENCE_CACHE`，同一客户使用一个 `REPORT_SOURCE_SNAPSHOT` 和一个 GPT Part 3 主原文。两个受众共享事实与分析，只派生语言和隐私呈现。
 - `report_fingerprint` 相同且成品哈希一致时直接 `REUSE`；同名文件指纹不同则 `PENDING(reason=REPORT_OUTPUT_CONFLICT)`，绝不覆盖。
-- 正式生成必须执行 `references/stability-and-efficiency.md`；浏览器写操作串行，本地 PDF 构建仅在快照冻结后采用最多 2 个隔离作业。
-- 邮件处理固定使用高效流水线：`冻结 ID → 正文一次读取并缓存 → 全量分析 → 集中删除并核验 D/E/N → 提前启动符合条件的 GPT 作业 → 批量写标签 → 批量恢复未读 → 按稳定 ID 逐封终检 → CUSTOMER_READY 客户报告 / X=Y 窗口汇总`。不得退回“读一封、研究一封、写一封”的页面往返模式。
+- 正式生成必须执行 `references/stability-and-efficiency.md`；浏览器写操作串行，本地普通 PDF 构建最多 2 个隔离作业；16GB 内存电脑的附件 OCR、Office、DWG 与 PDF 转换最多一个附件处理作业。
+- 邮件处理固定使用高效流水线：`冻结 ID → 正文与附件清单一次读取并缓存 → 全量分析 → 集中删除并核验 D/E/N → 对有效询盘下载安全附件并启动 ATTACHMENT_QUEUE → 提前启动符合条件的 GPT 作业 → 批量写标签 → 批量恢复未读 → 按稳定 ID 逐封终检 → CUSTOMER_READY 客户报告和附件合并件 / X=Y 窗口汇总`。不得退回“读一封、研究一封、写一封”的页面往返模式。
 
 ### 自动运行状态机
 
 `AUTOMATION_READY` 表示当前可见会话具备执行条件。定时触发只负责启动一次受运行锁保护的任务；当前版本不使用看护进程、心跳、晨间对账或自动拉起规则，未实际验证的外部调度能力不得写成已部署。
 
-**`PREVIOUS_RUN_COMPLETION_GATE`（前序任务完整性门禁）**：每次人工、定时或恢复触发的绝对第一步，必须在创建专属标签、读取新邮件、计算新窗口或执行 `init-run` 之前，先查询 SQLite 中按 Start 最早的未完成 `run_id` 和数据库内最近已提交 End；不得只按目录修改时间猜测。数据库返回未完成任务时，按其 `run_id` 核对 `run_ledger.json`、`run_manifest.json`、报告终检审计、审批记录、`receipts/delivery_receipts.json` 和 `audits/run_brief.json`：邮件应满足 `X=Y` 且稳定 ID 全部闭环；所有影响客户报告的 GPT 作业必须已 `CAPTURED`；应生成报告全部 `VALIDATED`；全部应交付报告必须为 `DELIVERED`，交付回执逐文件均为 `SEND_SUCCEEDED`；最终简报必须为 `BRIEF_COMPLETED`，且不得存在 `UNKNOWN`、缺失文件或哈希不一致。
+**`PREVIOUS_RUN_COMPLETION_GATE`（前序任务完整性门禁）**：每次人工、定时或恢复触发的绝对第一步，必须在刷新现有业务页面、读取新邮件、计算新窗口或执行 `init-run` 之前，先查询 SQLite 中按 Start 最早的未完成 `run_id` 和数据库内最近已提交 End；不得只按目录修改时间猜测。数据库返回未完成任务时，按其 `run_id` 核对 `run_ledger.json`、`run_manifest.json`、报告终检审计、审批记录、`receipts/delivery_receipts.json` 和 `audits/run_brief.json`：邮件应满足 `X=Y` 且稳定 ID 全部闭环；所有影响客户报告的 GPT 作业必须已 `CAPTURED`；附件作业必须全部进入可审计终态，安全应处理附件全部 `VALIDATED` 且对应合并件存在；应生成报告和附件合并件全部 `VALIDATED`；全部应交付文件必须为 `DELIVERED`，交付回执逐文件均为 `SEND_SUCCEEDED`；最终简报必须为 `BRIEF_COMPLETED`，且不得存在 `UNKNOWN`、缺失文件或哈希不一致。
 
 任一项不满足即视为前序任务未完成：不得创建或冻结新任务，不得扫描新窗口；必须优先恢复 SQLite 返回的最早未完成任务，从最早未完成队列状态继续，复用原 `run_id`、冻结窗口、稳定 ID、GPT作业、报告哈希和交付去重键，只补缺失步骤。若前序任务因登录、验证码、浏览器不可用、主体冲突、确证制裁命中、终检失败或交付未知而无法安全完成，则保存断点并结束本次触发，不得越过它开始新任务。只有前序任务达到 `RUN_COMPLETE` 才允许计算并冻结下一任务窗口。
 
 每个新窗口必须先运行 `python -X utf8 scripts/runtime_state.py init-run --runs-root <output/okki-runs> --run-id <run_id> --start <Start> --end <End>`，一次性登记数据库任务并创建 `run_ledger.json`、GPT 私有目录、审计目录和回执目录。下一窗口 Start 必须逐字等于 SQLite `runs` 中最近已提交任务的 End；发现空档或重叠时不得自行调整。`run_status.json`、`RUN_OUTPUT_MANIFEST.json` 与 `window_cursor.json` 均为废止的旧版重复状态文件，新流程不得创建、读取或据此判断完成。
 
-1. 邮件扫描间隔默认 20 分钟，由 `schedule_interval_minutes` 配置。每次触发使用一个带所有者、创建时间和租约截止时间的运行锁；活动任务不得并发，过期锁只能在确认原进程不存在且台账已原子落盘后接管。每次浏览器活动预算默认 12 分钟，达到预算即保存状态并由后续触发继续。
-2. 每次触发先执行 `FAST_HEALTH_CHECK`：在 10 秒内检查 Chrome 可见可控、OKKI 已登录、域名正确、无验证码/二次验证/授权/证书安全页、关键页面锚点可读、输出和台账目录可写。成功结果在同一触发内复用，不得逐封重复检查；失败才进入恢复链。
+1. 邮件扫描间隔默认 20 分钟，由 `schedule_interval_minutes` 配置。每次触发使用一个带所有者、创建时间和租约截止时间的运行锁；运行锁防止并发，活动任务不得被后续触发抢占，过期锁只能在确认原进程不存在且台账已原子落盘后接管。不设置固定的浏览器总活动时长上限；每个阶段完成后立即原子落盘，并持续运行直至 `RUN_COMPLETE`、用户明确暂停或出现本技能规定的真实阻塞条件。
+2. 每次触发先执行 `FAST_HEALTH_CHECK`：在 10 秒内仅检查 Chrome 可见可控、网络基础连通、输出和台账目录可写，成功结果在同一触发内复用。OKKI/GPT 的登录、域名、关键锚点和交互性不得在页面刷新前提前检测，统一由下述页面闸门检查。
 
-   **`DEDICATED_TAB_ONLY`（专属标签唯一执行合同）**：每个 `run_id` 只登记一个 OKKI 专属标签和一个 GPT 专属标签，保存专属标签登记 ID、所属 `run_id`、预期 URL、标题、关键锚点和当前控制句柄；邮件详情临时标签最多 5 个，正文缓存完成立即关闭。用户已打开的普通标签不得直接用于自动化操作，即使其 URL、标题或登录状态看起来正确，也只能用于取得入口地址或人工确认登录；不得在其中读取邮件、点击、填写、提交、复制、移动、删除、打标签或核验结果。只有当前运行登记、仍健康且归属正确的专属标签能够执行操作；旧标签、死标签、未登记标签和其他运行留下的标签一律进入恢复流程，不得继续使用。用户原有标签不得关闭，也不得登记为 `TAB_CLOSURE` 目标。
+   **`DEDICATED_TAB_ONLY`（单任务双专属标签合同）**：每个 `run_id` 同时只允许一个 OKKI 专属标签和一个 GPT 专属标签。任务开始时先读取 Chrome 当前全部标签，通过 URL、标题、业务身份和本次取得的 `tabId` 唯一识别可复用页面；缺少时各新建一个，多于一个时不得猜选，记录 `PENDING(reason=DEDICATED_TAB_IDENTITY_UNRESOLVED)`。GPT 标签必须进入既有对话 `1111背调专用1111`，不得新建对话。任务期间禁止为同一角色再开第二个专属标签；标签身份、`extensionInstanceId`、`tabId`、来源（本任务创建/用户原有）和最后验证时间写入本次台账。
 
-   **`TAB_CLOSURE_GATE`（专属标签关闭闸门）**：最后一个 OKKI 写回核验完成且全部计划 GPT 作业达到 `CAPTURED` 后，只要后续不再需要浏览器，立即进入 `TAB_CLOSURE`，不必等 PDF、Webhook 或简报结束。按台账中的 `required_tab_ids` 逐个关闭本次技能创建的 OKKI/GPT 专属标签和仍存活的邮件详情临时标签，然后重新枚举当前可控标签，确认目标 ID 不存在；每个专属标签仅接受 `CLOSED_AND_ABSENT` 或 `ALREADY_ABSENT`，全部登记 ID 关闭后状态才是 `DEDICATED_TABS_CLOSED`。若 GPT 从未创建，只登记并关闭 OKKI 专属标签；若恢复流程重建过标签，旧、新专属标签 ID 都必须登记且最终均不存在。关闭失败、标签仍存在、控制通道不可用或证据未知时记录 `TAB_CLOSURE_PENDING(reason)`，不得伪造关闭、不得批准交付、不得写入 `RUN_COMPLETE`。本地报告构建可继续使用已冻结输入，但交付必须等待关闭闸门通过。
+   **`FOCUS_CHROME_TAB_GATE`（真实前台切换闸门）**：`claimTab` 只取得自动化控制权，不等于把页面切到 Chrome 当前前台。`focusChromeTab` 不是独立扩展；从当前已加载的 Chrome 控制组件根目录 `scripts/browser-client.mjs` 导入 `focusChromeTab`。每次开始 OKKI 或 GPT 连续操作、以及两个角色互相切换时，使用选中 Chrome 实例元数据中的 `extensionInstanceId`，并把本次 `openTabs()` 返回的目标 `openTab.id` 转为 `tabId = Number(openTab.id)`；只有 `Number.isInteger(tabId)` 才能调用 `focusChromeTab({extensionInstanceId, tabId})`，不得传 `providerTabId`、字符串 ID、旧列表 ID 或自动化 Tab 对象。缺少导出或整数 ID 时记录 `PENDING(reason=FOCUS_CAPABILITY_UNAVAILABLE)` 并停止浏览器业务动作，不得用 `claimTab`、后台 DOM 可读或工具无报错冒充切换成功。调用后必须重新调用 `openTabs()`，确认目标 `id`、URL、标题和 `lastOpened`；在 OKKI/GPT 互切场景中，目标标签的 `lastOpened` 必须晚于另一业务标签，才记 `foregroundConfirmed=true`。任一不符记 `PENDING(reason=TAB_FOCUS_FAILED)`，不得刷新、输入、点击或读取邮件正文。
 
-**`ACTIVE_TAB_GATE`（专属标签首次就绪闸门）**：每次新建、重开或接管 OKKI/GPT 专属标签后，第一步必须使用浏览器支持的标签选择动作将目标标签切换为当前活动标签，并核验 `tabs.selected().id == target_tab.id`；随后等待 1 至 2 秒，默认 1.5 秒，让页面完成前台激活、渲染和加载，再以当前 URL、标题、1 至 2 个关键锚点及目标控件可交互性完成一次轻量检测。检测通过后登记 `DEDICATED_TAB_READY`，才可进入该标签的正常任务流程。不得在激活后立即检测，也不得为首次检测读取整页 DOM 或生成全页截图。
+   **`DEDICATED_TAB_REFRESH_GATE`（专属标签刷新就绪闸门）**：前台聚焦确认通过后，先刷新该专属标签，固定等待 2 秒，再进行一次轻量检测。OKKI 检查 `crm.xiaoman.cn` 业务 URL、邮件关键锚点及目标控件；GPT 检查目标对话 URL、标题 `1111背调专用1111`（页面实际短标题可显示为 `1111`）、最后消息区与输入框。轻量检测只检测一次，不得读取整页 DOM或生成全页截图；通过后登记 `PAGE_READY` 并连续操作，后续不得逐动作重复刷新、等待或轻量检测。切换离开、导航、人工干预、浏览器失联、主动刷新或关键锚点异常都会使闸门失效；下一段连续操作前重新执行“前台聚焦 → 聚焦确认 → 刷新 → 等待 2 秒 → 轻量检测”。邮件写回后的目标状态核验和 GPT 回答完成轮询属于业务核验，必须保留。
 
-   `DEDICATED_TAB_READY` 在同一标签、同一页面正常工作的连续流程内保持有效，后续操作不再重复激活、等待或执行首次页面检测；正常操作仍按最新页面状态和稳定定位器执行。只有发生标签切换、页面导航、刷新、标签重建、活动标签 ID 改变、控制失联或关键锚点异常时才立即失效，并重新执行首次就绪闸门。尤其在首次进入 GPT 对话时，必须确认标题精确为 `1111背调专用1111`、输入框可用且无登录、验证码或安全拦截。首次就绪结果、失效原因和恢复结果写入非敏感操作审计。
+   轻量检测只允许输出：`PAGE_READY` 表示身份、锚点和交互性正常；`PAGE_UNRESPONSIVE` 表示页面在 10 秒内无响应且关键锚点不可读；`AUTH_BLOCKED` 表示登录失效、验证码、二次验证或安全拦截。检测不通过不得进入业务动作。
 
-   首次就绪检测只允许输出四态：`PAGE_READY` 表示身份、锚点和交互性正常并登记 `DEDICATED_TAB_READY`；`PAGE_LOADING` 表示控制通道有响应且页面仍在加载，在本次 10 秒预算内继续轻量检测；`PAGE_UNRESPONSIVE` 表示连续 10 秒无工具返回且关键锚点不可读，进入两级恢复；`AUTH_BLOCKED` 表示登录失效、验证码、二次验证或安全拦截，立即保存状态并结束本次任务，不得刷新循环或绕过验证。GPT 页面能读取“正在生成/停止回答”时属于正常生成状态，不得误判为页面卡死。
 
-3. **专属标签 10 秒两级恢复合同**：对 OKKI 或 GPT 专属标签发出页面读取、点击、填写、切换或状态检查后，若连续 10 秒既无工具返回、也无法重新读取关键锚点，视为标签失去响应。先原子保存当前邮件/GPT 状态和待执行步骤，再按下列顺序各执行一次：①`RECOVER_LEVEL_1` 刷新当前专属标签；刷新后重新执行“激活 → 等待 1 至 2 秒（默认 1.5 秒）→ 页面检测”，再在 10 秒内核验预期 URL、标题和关键锚点，确认无误后只重试刚才未完成的当前步骤；②刷新后仍连续 10 秒无响应时执行 `RECOVER_LEVEL_2`，只关闭这个由技能创建的失效专属标签，按已保存的稳定详情 URL、OKKI 固定入口或 GPT 既有对话 URL 新开并重新登记专属标签；新开后同样先执行“激活 → 稳定等待 → 页面检测”，核验通过后从已保存的当前步骤继续。10 秒无响应计时从稳定等待结束后开始。不得关闭用户原有标签，不得在后台新开后继续使用旧句柄，也不得改变冻结窗口、Y、已关闭记录、`mail_id`、`gpt_job_id` 或提示词哈希。页面仍能稳定读取到 GPT 的“正在生成/停止回答”等生成标志时属于长回复而非标签卡死，继续按 GPT 轮询合同处理。
-4. 刷新或重开前若 OKKI 写动作可能已经发出，立即进入 `WRITE_UNKNOWN/DELETE_UNKNOWN`，严格执行“先核验结果，后决定是否重试”；新标签恢复后的第一动作必须按稳定 `mail_id` 和已保存意图只读核验，不得先重复点击。GPT 页面已经确认发送且机器状态已原子落盘时，才保持既有 `SUBMITTED/GENERATING`；重开后只进入标题精确为 `1111背调专用1111` 的既有对话并定位既有作业。若仅点击发送后失联、页面从未确认发送，先按 `gpt_job_id + prompt_sha256` 核验页面是否已有本次请求，不得自行跃迁到 `SUBMITTED`，必须记录 `PENDING(reason=GPT_SUBMISSION_UNCERTAIN)`。任何情况均不得新建对话、重复提交或把历史回答错配给当前客户。
-5. 新专属标签仍连续 10 秒无响应时，立即记录 `PENDING(reason=BROWSER_CHANNEL_UNAVAILABLE)` 并保存故障现场：`run_id`、当前队列与步骤、专属标签 ID、当前 URL 与标题、最后成功时间、两级恢复结果、待执行动作、可用错误信息及非敏感截图；随后原子落盘并结束本次任务。不得继续打开窗口、标签或循环重试，不得执行后续 OKKI/GPT 页面动作，也不得声称本次任务完成。后续计划触发可按同一 `run_id` 从已保存步骤恢复。
-6. 两级恢复失败后，对应窗口记为准确的未完成状态并触发非敏感运维告警；其他已完成对象保持原状态，不回滚、不重复提交、不重复写回。
+3. **专属标签 10 秒有界恢复合同**：连续操作中若页面 10 秒无工具返回且关键锚点不可读，先原子保存当前邮件/GPT 状态和待执行步骤，再对同一专属标签重新执行一次“前台聚焦 → 聚焦确认 → 刷新 → 等待 2 秒 → 轻量检测”；通过后只重试刚才未完成的当前步骤。仍无响应时，只有本任务创建的僵死标签才可关闭并为同一角色重建一次；用户原有标签只释放控制权，不得关闭。重建后仍失败则记录 `PENDING(reason=BROWSER_CHANNEL_UNAVAILABLE)`，保存 `run_id`、角色、旧/新 `tabId`、当前步骤、URL、标题、最后成功时间和恢复结果并结束本次触发；每个角色最多重建一次，不得循环刷新或无限新建。
+4. 刷新前若 OKKI 写动作可能已经发出，立即进入 `WRITE_UNKNOWN/DELETE_UNKNOWN`，严格执行“先核验结果，后决定是否重试”；恢复后的第一动作必须按稳定 `mail_id` 和已保存意图只读核验，不得先重复点击。GPT 页面已经确认发送且机器状态已原子落盘时，才保持既有 `SUBMITTED/GENERATING`；若仅点击发送后失联、页面从未确认发送，先按 `gpt_job_id + prompt_sha256` 核验页面是否已有本次请求，不得自行跃迁到 `SUBMITTED`，必须记录 `PENDING(reason=GPT_SUBMISSION_UNCERTAIN)`。任何情况均不得新建对话、重复提交或把历史回答错配给当前客户。
+5. 有界恢复失败后，对应窗口记为准确的未完成状态并触发非敏感运维告警；其他已完成对象保持原状态，不回滚、不重复提交、不重复写回。
 7. 正常结构化正文读取永远优先。仅当当前详情页正文肉眼可见、结构化读取为空或截断、已对同一 ID 完成一次恢复、且无任何安全校验时，才可用可视化方式临时读取正文；不得用这条“正文读取降级路径”执行移动、删除、标签、未读恢复或最终状态核验。
-8. 登录失效、验证码、授权拦截、主体冲突、确证制裁命中、关键事实矛盾或写回未知状态不得自动绕过；将对应稳定 ID 隔离并告警。网络或浏览器暂时中断按本节两级恢复合同处理。同一任务内无关联且已闭环的客户可继续，但按前序任务完整性门禁，未完成任务不得被后续新任务越过。
+8. 登录失效、验证码、授权拦截、主体冲突、确证制裁命中、关键事实矛盾或写回未知状态不得自动绕过；将对应稳定 ID 隔离并告警。网络或浏览器暂时中断按本节有界恢复合同处理。同一任务内无关联且已闭环的客户可继续，但按前序任务完整性门禁，未完成任务不得被后续新任务越过。
 
 ## 3. MAIL_CLOSURE：发现、读取、评级与 OKKI 写回
 
 1. 从 `邮件 → 收件箱 → 全部` 按页读取，直到越过 Start，建立可核验的 Y 清单；`Y` 仅取冻结时仍在收件箱且满足 `Start <= received_at < End` 的邮件。系统或人工在冻结前移至“已删除邮件”、垃圾邮件或其他非收件箱位置的邮件不读取、不补扫、不补标、不恢复，也不计入 Y/X。`Y` 内邮件若在本次动作计划中被移至“已删除邮件”，仍须按本节核验并计入 X。
 2. 列表页仅可先判断 `N → E → 打开正文`。N 为明确退信/投递/系统通知；E 为明确与本公司无关的推广。已知客户、RFQ、PO、合同号、有效线程或任何疑问不得仅凭主题归 E。
-3. 其余邮件的正文只读取一次。最多同时保留 5 个由本技能打开的邮件详情页；正文、头字段、来源页面、附件清单及正文 SHA-256 持久化后立即释放该详情页，但不得关闭用户原先打开的页面。只读取冻结窗口、当前行、当前详情 iframe、当前工具栏和当前标签菜单；不得读取或遍历整个收件箱 DOM，也不得反复生成全页快照。优先使用高级搜索或稳定详情 URL 重新定位。
-4. 先从正文记录需求、参数、数量、项目地、阶段、商务条件、附件风险和回复路径，再严格执行“垃圾询盘判定闸门 → 四轴评级”。危险链接、二维码、登录页、宏、脚本、可执行文件和压缩附件不得打开；只对已通过报告矩阵的有效询盘读取安全附件，D/E/N 及不生成报告的邮件不得消耗附件处理。
+3. 其余邮件的正文只读取一次。最多同时保留 5 个由本技能打开的邮件详情页；正文、头字段、来源页面、附件清单及正文 SHA-256 持久化后立即释放该详情页，但不得关闭用户原先打开的页面。附件清单必须记录邮件内顺序、原文件名、MIME和可见字节数；通过报告矩阵后再返回同一稳定 `mail_id` 下载安全附件并计算原件 SHA-256。只读取冻结窗口、当前行、当前详情 iframe、当前工具栏和当前标签菜单；不得读取或遍历整个收件箱 DOM，也不得反复生成全页快照。优先使用高级搜索或稳定详情 URL 重新定位。
+4. 先从正文记录需求、参数、数量、项目地、阶段、商务条件、附件风险和回复路径，再严格执行“垃圾询盘判定闸门 → 四轴评级”。危险链接、二维码、登录页、宏、脚本、可执行文件和压缩附件不得打开；只对已通过报告矩阵的有效询盘下载并处理安全附件，D/E/N 及不生成报告的邮件不得消耗附件处理。PDF、Word、图片、DWG 按 `references/attachment-processing.md` 逐附件翻译、脱敏、渲染与校验。
 5. 完成全部正文缓存与只读分析后，按稳定 `mail_id` 冻结动作清单。先集中删除并核验 `D/E/N`；随后为身份、报告计划和输入资料包均已冻结的客户提前启动 GPT 作业；再处理保留在收件箱的 `AA/A/B/C/C1`。OKKI 与 GPT 的浏览器写操作严格串行。当前触发仍持有 GPT 浏览器写锁时，只允许执行本地计算或公开只读研究，不得操作 OKKI；把作业原子保存为 `GENERATING` 并释放 GPT 页面及浏览器写锁后，后续触发可以继续 OKKI 队列，任何时刻都不得同时操作两者。
 6. 对保留邮件，先收起 OKKI AI、往来信件或其他遮挡标签菜单的侧栏，再使用收件箱顶部固定的“标记为”入口。只把目标文件夹与共同标签写回签名一致的邮件组成一批，共同标签写入批次最多包含 5 个稳定 mail_id；按 `产品 → 评级 → 国家` 批量写入。每个保留邮件批次只执行一次批量恢复未读。任何排序或页面变化后重新按稳定身份定位，最终仍按稳定 mail_id 逐封核验未读状态、收件箱位置、唯一评级标签和可编辑业务标签顺序。
 7. 只有 `final_grade_status=FINAL_GRADE_READY` 才可冻结邮件级动作计划；初验评级、Chat 自行给出的等级或尚未核验的公开说法均不得提前写入 OKKI。`AA/A/B/C/C1` 终评后只执行一次评级写回；`D/E/N` 不写评级标签、不补产品或国家标签、不执行未读操作，只按下述集中删除规则闭环。`已分发邮件` 如系统已存在，只观察其状态，不核验其显示位置。
@@ -236,11 +235,12 @@ description: Use when processing, resuming, auditing, repairing, or automating b
 正式对内 PDF 包括询盘汇总、外销员询盘分析报告和供应链技术询盘分析报告。九章背调作为内部证据包保存，不单独成册也不逐章进入 PDF；测试文件和草稿不计入正式成品。
 
 1. 每份 PDF 使用 A4 纵向、批准的蓝色标题风格、批准水印和可读表格；归档版本不得覆盖。
-   - 客户报告唯一批准模板为 `references/ghazanfar-report-template.md`，版本 `GHAZANFAR-CANONICAL-20260816-V2`，SHA-256 `f1dc44b0e352fe900964e6ad5f09f4e6323af81cdd96ab19788217427ad9f675`。每次正式渲染前必须校验模板指纹，禁止临时生成器覆盖其结构或尺寸。
+   - 客户报告唯一批准模板为 `references/ghazanfar-report-template.md`，版本 `GHAZANFAR-CANONICAL-20260817-V3`，SHA-256 `331c1a23ad41a066ccf61209a79b342f905cef3c8347801ff0a906f6d7726b2c`。每次正式渲染前必须校验模板指纹，禁止临时生成器覆盖其结构或尺寸。
 2. 同一自然日内，每一份正式 PDF 都有一条随机、自然的中文 **销售寄语**，当天不得重复；同一份 PDF 的每页使用同一条。
 3. 销售寄语置于每页下部，橙色左侧竖条 `#F28C28`、浅灰蓝底 `#EEF3F8`、细边框 `0.5pt #B8C4D0`、左对齐红色粗体字 `#C00000`。不得使用英语、图片或“激励卡”标题。
 4. 使用技能内 `assets/agico_logo_watermark.png`，批准版本 `AGICO-20260813-V1`，SHA-256 `49f777ec34529d56a2509e4095caac69572bcf4b6932fca28490a65fb89e0f6e`，像素 `1000×271`，页面中央，显示尺寸 `64×20.48 mm`，透明度 `0.16`。每个批准水印资产记录路径、版本、SHA-256 和资源指纹；每页核验位置、透明度、尺寸和资源指纹，不能只数图片数量。
 5. 客户级报告文件名固定为 `客户公司名或供应链别名_重要性评级_询盘分析报告_受众版_YYYYMMDD.pdf`，例如 `Mas Asia_A_询盘分析报告_外销员版_20260815.pdf`。不得再使用“九章背调报告”作为独立报告类型；不得含邮件 ID、预览、轻松版、舒展版、V4、版本号等非业务词；日期必须置后。若同一客户在同一天产生同类正式报告，文件显示名仍保持本规则，但必须归入不同 `run_id` 归档目录，且以报告编号中的 `秘-{mail_id}`、审计 JSON、SHA-256 与交付 ID 区分，绝不覆盖旧文件。发送企业微信时保留原文件名。
+   - 供应链附件合并件是独立交付文件，固定命名为 `客户供应链别名_重要性评级_询盘附件中文翻译_供应链版_YYYYMMDD.pdf`；同一客户多个附件只生成一个合并件，发送时同样保持原文件名。
 6. 每份获准生成的客户级正式 PDF 统一为三段：`Part 1｜外销员询盘分析报告` 或 `Part 1｜供应链/工程师询盘分析报告`；`Part 2｜背调结论与销售决策`；`Part 3｜GPT 深度背调原文（证据附件）`。每个 Part 强制从新页开始；不得另列受众副标题或生成空占位页。普通产品 AA/A/B 的 Part 2 来自完整内部九章证据包；普通产品 C/C1 与特殊产品族 AA/A/B/C/C1 的 Part 2 来自轻量证据，必须如实标注覆盖限制。AA/A/B/C 生成两个受众版本，C1 只生成供应链技术版。各 Part 每页均使用批准水印、连续页码及该 PDF 同一条销售寄语。
 7. Part 1 按实际内容动态分页：内容可在一页内完整、清晰呈现时，Part 1 必须压缩为一页；只有一页无法容纳完整内容时，Part 1 才允许自然延续到第二页或更多页。不得为了固定页数插入强制分页、空白区或仅用于撑页的内容，也不得以过度缩小字号换取一页。
 
@@ -289,11 +289,20 @@ description: Use when processing, resuming, auditing, repairing, or automating b
 - 按 `references/gpt-part2.md` 执行。只通过用户已登录、可见、可交互的 Chrome 使用网页版 GPT，进入标题精确为 `1111背调专用1111` 的既有对话；不得改用 API、Connector、无头浏览器或其他对话。
 - `1111背调专用1111` 已由用户训练。每次只发送从邮件提取的客户资料，并在末尾另起一行写 `背调`；不得附加评级标准、格式说明、章节要求、语气要求、禁止事项或其他特殊要求。
 - GPT 完整回复作为 Part 3 主原文保留。若该回复出现评级或结论，Codex 只把可独立复核的事实加入评级事实包，不直接采用其等级；评级边界客户按第 3 节四轴模型重算，非边界客户的报告阶段 Part 3 不反向改写已闭环的 OKKI 等级。
-- 每个客户只提交一次“该客户从邮件提取的资料 + `背调`”请求。多个客户必须逐一执行完整的“提交 → 前15秒每3秒、15—60秒每5秒、此后每15秒检测 → 确认完成 → 点击最后回答下方复制按钮 → 原文暂存”流程；累计时间跨触发保留，达到本次浏览器活动预算时保存 `GENERATING` 并释放浏览器写锁，不得原地等待或重复提交。上一客户未完成暂存与映射，不得提交下一客户。
+- 每个客户只提交一次“该客户从邮件提取的资料 + `背调`”请求。多个客户必须逐一执行完整的“提交 → 前15秒每3秒、15—60秒每5秒、此后每15秒检测 → 确认完成 → 点击最后回答下方复制按钮 → 原文暂存”流程；生成期间持续记录可恢复检查点，不因固定总时长主动中断。只有用户明确暂停、登录或验证码阻塞、页面有界恢复失败等真实阻塞条件出现时，才保存 `GENERATING` 并释放浏览器写锁；恢复时不得重复提交。上一客户未完成暂存与映射，不得提交下一客户。
 - 只有达到 `CAPTURED` 的客户才能进入报告合并阶段，将其暂存原文合并到对应 PDF；记录 `PENDING(reason)` 的客户报告继续保持 `PENDING`，不得以缺失Part、空白Part、旧回答或Codex临时补写内容代替。不得在采集过程中边问边合并，也不得把一个客户的回复用于另一个客户。
 - 复制内容必须作为不可修改的主原文保存。显示副本允许按正常中文语法合并网页造成的无意义短行、删除无意义空白行并自动换行，以可读方式压缩页数；不得改变事实、判断、标题、段落逻辑、项目顺序或完整内容，不得总结、删节、翻译、纠错、续写或补充结论。
 - 外销员版 Part 3 只允许执行 `EXTERNAL_PRIVACY_MANIFEST` 登记的隐私处理；供应链技术版 Part 3 以同一 GPT 主原文为源并执行既有匿名化。两版均记录源 SHA-256、显示 SHA-256、排版归并清单和隐私清单。
 - 使用对应 `run_id` 的私有暂存目录保存提示词、GPT 主原文及采集元数据，确保长回复不截断并支持断点恢复。原文不得进入公开状态摘要、普通日志、文件名或企业微信消息正文。
+
+### 5.5 供应链附件中文翻译合并件
+
+- 仅当客户存在至少一个安全、可读且已 `VALIDATED` 的附件时生成；同客户所有来源邮件的已验证附件按固定顺序合并成一个独立 PDF，不并入外销员版或供应链三段式主报告。
+- 合并件只保留中文译文、必要图表、技术代码、标准号、数值、单位和页序；不添加询盘分析、背调、技术判断或销售建议。附件合并件不使用三 Part 模板、不添加销售寄语，但必须使用批准水印和连续页码。
+- 供应链脱敏必须静默删除电子邮箱、客户官网及其他网址、联系人、电话、详细地址、社交账号、签名、公司全称、商标、二维码和可识别客户身份的图签；不得星号化或显示“已隐藏/脱敏”等占位文字。确需区分主体时只使用公司名称第一个单词前四个字母的大写别名。
+- 原文件、提取文本、逐页译文、脱敏稿和中间渲染件保存在本次 `run_id` 私有目录；SQLite 只保存状态、路径和哈希。任何长附件均按页/章节落盘，不得依赖一次模型上下文保存全部内容。
+- 浏览器下载串行；下载完成后附件本地处理可与主报告生成并行。16GB 内存设备最多一个附件处理作业；若使用子代理，只允许读取不可变本地附件并写入隔离临时目录，不得操作 OKKI、GPT、SQLite、最终文件或企业微信。
+- 合并件在 `reports` 中登记为 `artifact_kind=ATTACHMENT_BUNDLE`，绑定全部 `source_attachment_ids` 和对应供应链技术报告 `paired_report_id`。任一应处理附件未验证、映射不全、隐私扫描失败或合并件未通过终检时，该客户合并件保持 `PENDING`。
 
 ## 6. 成品终检与阻断规则
 
@@ -311,6 +320,7 @@ description: Use when processing, resuming, auditing, repairing, or automating b
 10. 文件名、版本归档、内容 SHA-256、输出路径和报告状态完整写入台账。
 11. Part 2 与 Part 3 均另起新页；客户、`source_mail_id`、GPT 请求、主原文和目标 PDF 映射唯一。Part 3 与 GPT 主原文的差异只能来自登记的隐私处理和允许的纯排版归并；原文非空、字符数、源/显示 SHA-256、内容序列、页面渲染或映射任一失败均不得 `ready`。
 12. 两版 Part 1 单行标题分别与第 5.2 节完全一致；询盘基本信息表恰为五行：客户名称与报告编号同排、产品方向与项目所在地同排、需求概览跨整行、重要性评级说明与询盘成熟度说明同排、跟进优先级说明跨整行。表内不含“报告用途”“询盘类型”或签字行，表格上下无重复评级或报告编号。
+13. 有附件的客户必须执行附件专项终检：附件清单、排除项、逐附件状态和合并件数量对账；原页数/OCR页数/译文页数/输出页数可解释；安全且应处理附件均 `VALIDATED`；`source_attachment_ids` 与合并件来源集合精确相等；文本层和页面图像均无敏感信息、遗漏页、重复页、错序、乱码、截断或客户错配。
 
 ## 7. 企业微信交付与路由
 
@@ -329,16 +339,18 @@ description: Use when processing, resuming, auditing, repairing, or automating b
 - group_1 的供应链技术版使用 `CEMENT_WECHAT_WEBHOOK_KEY`，不得再与外销员群共用 `OKKI_WECHAT_WEBHOOK_KEY`。group_2、group_3、group_4 分别沿用 `LIME_WECHAT_WEBHOOK_KEY`、`TAN_WECHAT_WEBHOOK_KEY`、`CONCRETE_WECHAT_WEBHOOK_KEY`。
 - 特殊产品族 AA/A/B/C 正常生成双受众三段式报告但不运行完整九章；外销员版进入 `OKKI_WECHAT_WEBHOOK_KEY`，供应链技术版进入 `TAN_WECHAT_WEBHOOK_KEY`。特殊产品族 C1 与其他 C1 一样只生成供应链技术版并进入 `C_LEVEL_WECHAT_WEBHOOK_KEY`。
 - group_5 除供应链询盘汇总外只接收 C1 级供应链技术版报告；C 级不得进入 group_5，必须按产品进入 group_1～group_4。
+- 每个供应链附件合并件必须与其 `paired_report_id` 对应的供应链技术报告进入同一个 group：AA/A/B/C 按产品进入 group_1～group_4，C1 进入 group_5。外销员群不发送附件；不得把附件合并件发送到 `OKKI_WECHAT_WEBHOOK_KEY`。
+- 同一客户交付顺序固定为“供应链技术报告 → 供应链附件合并件”。两个文件分别登记 `delivery_id`、文件 SHA-256 和回执；任一文件未 `SEND_SUCCEEDED`、结果为 `UNKNOWN` 或路由不一致时，该客户交付不得完成。已经成功的文件不得重复发送。
 - 上传后保存原文件名、目标群别名、文件 SHA-256、交付 ID、时间与回执。超时或未知结果记 `UNKNOWN`，以交付 ID/文件 SHA-256 去重核验后才可重试，防止重复发送。
 - “五项官方制裁名单待人工复核”可随 PDF 原样发送，不单独阻断；确证命中、主体冲突或关键事实矛盾必须阻断。
 
 ## 8. 自动化审批、监控与退出
 
-第 8 章审批是自动化交付闸门，不是修改 OKKI 的授权。窗口汇总必须满足 `X=Y`；客户级报告必须满足 `CUSTOMER_READY` 且该客户全部来源邮件闭环。两类报告还必须终检全通过、匿名化合格、路由唯一、文件 SHA-256 已冻结、`TAB_CLOSURE=DEDICATED_TABS_CLOSED` 且 `delivery_enabled=true`，才写入 `APPROVED_FOR_DELIVERY`；无需人工点击。审批记录必须包含 `run_id`、报告类型、来源邮件闭环证明、专属标签关闭状态、报告 SHA-256、终检结果、路由、审批时间和该状态。未通过任何条件只能保留在 `REPORT_QUEUE`；主体冲突、确证制裁命中和关键事实矛盾仅可转人工复核。
+第 8 章审批是自动化交付闸门，不是修改 OKKI 的授权。窗口汇总必须满足 `X=Y`；客户级报告必须满足 `CUSTOMER_READY` 且该客户全部来源邮件闭环。存在附件时，还必须满足逐附件状态终结、全部安全应处理附件均 `VALIDATED`、供应链附件合并件终检通过并与供应链技术报告路由唯一对应。全部预期 PDF 均须终检通过、匿名化合格、路由唯一、文件 SHA-256 已冻结且 `delivery_enabled=true`，才写入 `APPROVED_FOR_DELIVERY`；无需人工点击。审批记录必须包含 `run_id`、报告/附件合并件类型、来源邮件和附件映射、闭环证明、PDF SHA-256、终检结果、路由、审批时间和该状态。未通过任何条件只能保留在对应队列；主体冲突、确证制裁命中和关键事实矛盾仅可转人工复核。
 
-每次计划触发结束时输出最小状态摘要：窗口、邮件闭环状态、任务完成状态、Y/X、`PARTIAL_CLOSED` 与人工复核数量、报告 ready/pending 数以及交付成功/未知数。全部企业群文件发送成功后必须生成非敏感 `audits/run_brief.json`，至少包含 `run_id`、窗口、Y/X、等级数量、客户报告数量、GPT完成数、各群推送成功数、异常数和最终状态，并登记为 `BRIEF_COMPLETED`。两级浏览器恢复失败、GPT超时、终检失败或交付结果 `UNKNOWN` 时，准确保存断点并在当前任务中报告，不启用额外常驻恢复组件。
+每次计划触发结束时输出最小状态摘要：窗口、邮件闭环状态、任务完成状态、Y/X、`PARTIAL_CLOSED` 与人工复核数量、附件发现/验证/排除/pending 数、附件合并件 ready/pending 数、报告 ready/pending 数以及交付成功/未知数。全部企业群文件发送成功后必须生成非敏感 `audits/run_brief.json`，至少包含 `run_id`、窗口、Y/X、等级数量、客户报告数量、附件处理数量、附件合并件数量、GPT完成数、各群推送成功数、异常数和最终状态，并登记为 `BRIEF_COMPLETED`。浏览器有界恢复失败、GPT超时、附件处理失败、终检失败或交付结果 `UNKNOWN` 时，准确保存断点并在当前任务中报告，不启用额外常驻恢复组件。
 
-任务成功完成的唯一标志为：邮件 `X=Y`、所有计划客户GPT均已 `CAPTURED`、本次登记的专属标签均为 `DEDICATED_TABS_CLOSED`、全部预期报告已验证、企业微信群逐文件推送均为 `SEND_SUCCEEDED`、最终简报为 `BRIEF_COMPLETED`，最后由 SQLite 原子记录 `RUN_COMPLETE` 并提交该任务 End 作为下一窗口 Start。只完成邮件、背调、PDF、标签关闭、审批、上传、推送或简报中的任一部分都不等于任务完成。
+任务成功完成的唯一标志为：邮件 `X=Y`、所有计划客户GPT均已 `CAPTURED`、附件作业均进入可审计终态且全部安全应处理附件已 `VALIDATED`、全部预期询盘报告与供应链附件合并件已验证、企业微信群逐文件均为 `SEND_SUCCEEDED`、附件合并件与配对供应链报告同群、最终简报为 `BRIEF_COMPLETED`，最后由 SQLite 原子记录 `RUN_COMPLETE` 并提交该任务 End 作为下一窗口 Start。只完成邮件、背调、附件下载、翻译、PDF、审批、上传、推送或简报中的任一部分都不等于任务完成。完成状态落盘后执行专属标签清理：本任务创建的 OKKI/GPT 专属标签关闭；用户原有并被复用的页面只释放控制权，不关闭。可恢复中断保留仍有效的专属标签并保存身份，终止性失败按来源关闭或释放；清理结果不替代业务完成门禁。
 
 用户临时要求“只生成不推送”时可以停止在报告已验证状态，但只能记录 `USER_REQUESTED_NO_DELIVERY`，不得写成 `RUN_COMPLETE`、不得在 SQLite 提交该任务 End；后续触发仍须由 `PREVIOUS_RUN_COMPLETION_GATE` 优先恢复该任务的交付与简报。
 
@@ -346,6 +358,6 @@ description: Use when processing, resuming, auditing, repairing, or automating b
 
 ## 9. 运行前与完成前清单
 
-运行前：先查询 SQLite，恢复最早未完成 `run_id`，并取得最近已提交 End；再通过 `scripts/runtime_state.py` 创建或核验标准运行目录，确认 Chrome 可见且登录、网络可用、输出与台账目录可写、批准水印基线可读、当天销售寄语登记可读。存在客户级报告时，额外确认网页版 GPT 已登录、目标对话 `1111背调专用1111` 唯一可见、私有暂存目录可写且本地剪贴板可读取；启用自动交付时，确认 `delivery_enabled=true` 且对应 Webhook 环境变量存在。
+运行前：先查询 SQLite，恢复最早未完成 `run_id`，并取得最近已提交 End；再通过 `scripts/runtime_state.py` 创建或核验标准运行目录，确认 Chrome 可见且登录、网络可用、输出与台账目录可写、批准水印基线可读、当天销售寄语登记可读。存在客户级报告时，额外确认网页版 GPT 已登录、目标对话 `1111背调专用1111` 唯一可见、私有暂存目录可写且本地剪贴板可读取；可能存在附件时，确认附件私有目录可写，PDF/Word/图片处理能力可用，遇到 DWG 时再确认 `translate-cad-drawings` 所需转换与校验工具；启用自动交付时，确认 `delivery_enabled=true` 且对应 Webhook 环境变量存在。
 
-完成前：确认冻结窗口未变、冻结前系统或人工删除的邮件未被计入、每个稳定 ID 均为 `CLOSED`、`X=Y`、窗口汇总与客户报告通过各自闸门、全部影响预期报告的 GPT Part 3 作业均已 `CAPTURED`；本次创建或重建的全部专属标签 ID 已关闭且重新枚举确认不存在，台账状态为 `DEDICATED_TABS_CLOSED`，用户原有标签未被登记或关闭；被成功作业替代的旧失败作业必须标为非阻塞并记录替代关系。`REPORT_SOURCE_SNAPSHOT` 与 `report_fingerprint` 已冻结、报告逐份终检通过、审计 JSON 与 SHA-256 已落盘；全部应交付报告必须为 `DELIVERED` 且逐文件回执为 `SEND_SUCCEEDED`；最终简报必须落盘并为 `BRIEF_COMPLETED`。任何 `UNKNOWN`、未捕获GPT、阻塞性 `PENDING`、`PARTIAL_CLOSED`、标签关闭未完成、未完成推送、缺失简报或数据库与审计文件矛盾均只能保存断点并报告未完成，不得写成 `RUN_COMPLETE`。
+完成前：确认冻结窗口未变、冻结前系统或人工删除的邮件未被计入、每个稳定 ID 均为 `CLOSED`、`X=Y`、窗口汇总与客户报告通过各自闸门、全部影响预期报告的 GPT Part 3 作业均已 `CAPTURED`；附件清单与作业逐一对应，安全应处理附件全部 `VALIDATED`，合并件来源集合无遗漏，配对供应链报告和目标群一致；本任务始终只有一个 OKKI 专属标签和一个 GPT 专属标签，所有业务动作前均有成功的 `FOCUS_CHROME_TAB_GATE` 记录；被成功作业替代的旧失败作业必须标为非阻塞并记录替代关系。`REPORT_SOURCE_SNAPSHOT`、附件清单哈希与 `report_fingerprint` 已冻结，询盘报告和附件合并件逐份终检通过，审计 JSON 与 SHA-256 已落盘；全部应交付文件必须为 `DELIVERED` 且逐文件回执为 `SEND_SUCCEEDED`；最终简报必须落盘并为 `BRIEF_COMPLETED`。随后按标签来源关闭本任务创建的标签或释放用户原有标签。任何 `UNKNOWN`、未捕获GPT、附件未验证、阻塞性 `PENDING`、`PARTIAL_CLOSED`、未完成推送、缺失简报或数据库与审计文件矛盾均只能保存断点并报告未完成，不得写成 `RUN_COMPLETE`。

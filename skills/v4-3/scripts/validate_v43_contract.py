@@ -16,6 +16,7 @@ SKILL_REQUIRED = (
     "RATING_REVIEW_QUEUE",
     "RESEARCH_QUEUE",
     "GPT_PART3_QUEUE",
+    "ATTACHMENT_QUEUE",
     "REPORT_QUEUE",
     "DELIVERY_QUEUE",
     "已分发邮件",
@@ -43,6 +44,8 @@ SKILL_REQUIRED = (
     "report_fingerprint",
     "PENDING(reason=REPORT_OUTPUT_CONFLICT)",
     "references/stability-and-efficiency.md",
+    "references/attachment-processing.md",
+    "供应链附件合并件",
     "EXTERNAL_PRIVACY_MANIFEST",
     "内容可在一页内完整、清晰呈现时，Part 1 必须压缩为一页",
     "电子邮箱地址一律静默删除；除 Part 1 规定的询盘来源页面外",
@@ -70,6 +73,17 @@ REFERENCE_REQUIRED = (
     "需求与采购判断",
     "五项风险筛查",
     "结论与行动建议",
+)
+
+ATTACHMENT_REQUIRED = (
+    "DISCOVERED → SAFETY_CHECKED → DOWNLOADED → EXTRACTED → TRANSLATED → REDACTED → RENDERED → VALIDATED",
+    "PDF、Word、图片、DWG",
+    "translate-cad-drawings",
+    "EXCLUDED_COMPRESSED",
+    "ATTACHMENT_TRANSLATION",
+    "ATTACHMENT_BUNDLE",
+    "attachment_bundle_required=true",
+    "外销员群不发送附件",
 )
 
 STABILITY_REQUIRED = (
@@ -221,6 +235,7 @@ def main() -> int:
     errors: list[str] = []
     require_text(root / "SKILL.md", SKILL_REQUIRED, errors)
     require_text(root / "references" / "deep-background-and-delivery.md", REFERENCE_REQUIRED, errors)
+    require_text(root / "references" / "attachment-processing.md", ATTACHMENT_REQUIRED, errors)
     require_text(root / "references" / "stability-and-efficiency.md", STABILITY_REQUIRED, errors)
     validate_delivery(root / "references" / "delivery-targets.example.json", errors)
     errors.extend(validate_watermark_asset(root))

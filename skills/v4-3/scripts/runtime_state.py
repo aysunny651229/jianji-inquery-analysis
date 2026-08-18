@@ -55,6 +55,26 @@ GPT_TRANSITIONS: dict[str, frozenset[str]] = {
     "PENDING": frozenset(),
 }
 
+ATTACHMENT_TRANSITIONS: dict[str, frozenset[str]] = {
+    "DISCOVERED": frozenset(
+        {"SAFETY_CHECKED", "EXCLUDED_COMPRESSED", "QUARANTINED", "PENDING"}
+    ),
+    "SAFETY_CHECKED": frozenset({"DOWNLOADED", "QUARANTINED", "PENDING"}),
+    "DOWNLOADED": frozenset({"EXTRACTED", "PENDING"}),
+    "EXTRACTED": frozenset({"TRANSLATED", "PENDING"}),
+    "TRANSLATED": frozenset({"REDACTED", "PENDING"}),
+    "REDACTED": frozenset({"RENDERED", "PENDING"}),
+    "RENDERED": frozenset({"VALIDATED", "PENDING"}),
+    "VALIDATED": frozenset(),
+    "EXCLUDED_COMPRESSED": frozenset(),
+    "QUARANTINED": frozenset(),
+    "PENDING": frozenset(),
+}
+
+ATTACHMENT_NON_BLOCKING_TERMINAL = frozenset(
+    {"VALIDATED", "EXCLUDED_COMPRESSED", "QUARANTINED"}
+)
+
 REPORT_TRANSITIONS: dict[str, frozenset[str]] = {
     "PLANNED": frozenset({"CUSTOMER_READY", "PENDING"}),
     "CUSTOMER_READY": frozenset({"SNAPSHOT_FROZEN", "PENDING"}),
@@ -135,7 +155,13 @@ class RunStateStore:
         run_dir = Path(runs_root) / run_id
         store = cls(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
-        for relative in ("snapshots", "private/gpt-part3", "audits", "receipts"):
+        for relative in (
+            "snapshots",
+            "private/gpt-part3",
+            "private/attachments",
+            "audits",
+            "receipts",
+        ):
             (run_dir / relative).mkdir(parents=True, exist_ok=True)
 
         if not store.ledger_path.exists():
@@ -148,12 +174,12 @@ class RunStateStore:
                     "window": {"start": start, "end": end},
                     "mails": {},
                     "gpt_jobs": {},
+                    "attachment_jobs": {},
                     "reports": {},
-                    "tab_closure": {
-                        "state": "NOT_REGISTERED",
-                        "required_tab_ids": [],
-                        "closed_tab_ids": [],
-                        "tabs": {},
+                    "browser_page_gate": {
+                        "policy": "DEDICATED_TABS_ONE_PER_ROLE",
+                        "OKKI": "NOT_PREPARED",
+                        "GPT": "NOT_PREPARED",
                     },
                     "metrics": {},
                 },
@@ -175,15 +201,22 @@ class RunStateStore:
 
     def read_ledger(self) -> dict[str, Any]:
         ledger = _read_json(self.ledger_path)
+        ledger.pop("tab_closure", None)
+        ledger.setdefault("attachment_jobs", {})
         ledger.setdefault(
-            "tab_closure",
+            "browser_page_gate",
             {
-                "state": "NOT_REGISTERED",
-                "required_tab_ids": [],
-                "closed_tab_ids": [],
-                "tabs": {},
+                "policy": "DEDICATED_TABS_ONE_PER_ROLE",
+                "OKKI": "NOT_PREPARED",
+                "GPT": "NOT_PREPARED",
             },
         )
+        if ledger["browser_page_gate"].get("policy") == "EXISTING_TABS_ONLY":
+            ledger["browser_page_gate"] = {
+                "policy": "DEDICATED_TABS_ONE_PER_ROLE",
+                "OKKI": "NOT_PREPARED",
+                "GPT": "NOT_PREPARED",
+            }
         return ledger
 
     def _write_ledger(self, ledger: Mapping[str, Any]) -> None:
@@ -194,6 +227,7 @@ class RunStateStore:
     def _refresh_derived_artifacts(self, ledger: Mapping[str, Any]) -> dict[str, Any]:
         mails = ledger.get("mails", {})
         gpt_jobs = ledger.get("gpt_jobs", {})
+        attachment_jobs = ledger.get("attachment_jobs", {})
         reports = ledger.get("reports", {})
         y_count = len(mails)
         x_count = sum(1 for item in mails.values() if item.get("state") == "CLOSED")
@@ -225,6 +259,15 @@ class RunStateStore:
 
         blocking_gpt = any(gpt_job_blocks(item) for item in gpt_jobs.values())
         pending_count += sum(1 for item in gpt_jobs.values() if gpt_job_blocks(item))
+        blocking_attachments = any(
+            item.get("state") not in ATTACHMENT_NON_BLOCKING_TERMINAL
+            for item in attachment_jobs.values()
+        )
+        pending_count += sum(
+            1
+            for item in attachment_jobs.values()
+            if item.get("state") not in ATTACHMENT_NON_BLOCKING_TERMINAL
+        )
         report_states = {str(item.get("state")) for item in reports.values()}
         database_run = self.database.get_run(str(ledger["run_id"]))
         brief_status = str(database_run["brief_status"])
@@ -232,6 +275,8 @@ class RunStateStore:
             run_completion_state = "NEW" if mail_closure_state == "NOT_STARTED" else "MAIL_PROCESSING"
         elif blocking_gpt:
             run_completion_state = "GPT_PENDING"
+        elif blocking_attachments:
+            run_completion_state = "ATTACHMENT_PENDING"
         elif not reports:
             run_completion_state = "MAIL_CLOSED"
         elif "PENDING" in report_states:
@@ -257,9 +302,6 @@ class RunStateStore:
         delivery_status = (
             "DELIVERY_COMPLETE" if report_states == {"DELIVERED"} else "NOT_STARTED"
         )
-        tab_closure_state = str(
-            ledger.get("tab_closure", {}).get("state", "NOT_REGISTERED")
-        )
         status = {
             "schema_version": "4.3-status-1",
             "run_id": ledger["run_id"],
@@ -268,11 +310,16 @@ class RunStateStore:
             "run_completion_state": run_completion_state,
             "delivery_status": delivery_status,
             "brief_status": brief_status,
-            "tab_closure_state": tab_closure_state,
+            "browser_page_policy": ledger.get("browser_page_gate", {}).get(
+                "policy", "DEDICATED_TABS_ONE_PER_ROLE"
+            ),
             "Y": y_count,
             "X": x_count,
             "pending": pending_count,
             "gpt_captured": sum(1 for item in gpt_jobs.values() if item.get("state") == "CAPTURED"),
+            "attachments_validated": sum(
+                1 for item in attachment_jobs.values() if item.get("state") == "VALIDATED"
+            ),
             "reports_validated": sum(
                 1
                 for item in reports.values()
@@ -294,6 +341,12 @@ class RunStateStore:
             raise ValueError("delivery completion requires X=Y and all mails CLOSED")
         if current_status.get("run_completion_state") == "GPT_PENDING":
             raise ValueError("delivery completion requires every planned GPT job CAPTURED")
+        attachment_jobs = ledger.get("attachment_jobs", {})
+        if any(
+            item.get("state") not in ATTACHMENT_NON_BLOCKING_TERMINAL
+            for item in attachment_jobs.values()
+        ):
+            raise ValueError("delivery completion requires every attachment job terminal")
         reports = ledger.get("reports", {})
         if not reports:
             raise ValueError("delivery completion requires registered reports")
@@ -329,6 +382,34 @@ class RunStateStore:
             ):
                 raise ValueError(f"delivery receipt artifact mismatch: {report_id}")
 
+        validated_attachment_ids = {
+            job_id
+            for job_id, item in attachment_jobs.items()
+            if item.get("state") == "VALIDATED"
+        }
+        bundle_reports = {
+            report_id: item
+            for report_id, item in reports.items()
+            if item.get("artifact_kind") == "ATTACHMENT_BUNDLE"
+        }
+        bundled_attachment_ids = {
+            job_id
+            for item in bundle_reports.values()
+            for job_id in item.get("attachment_job_ids", [])
+        }
+        if validated_attachment_ids != bundled_attachment_ids:
+            raise ValueError("validated attachments must map exactly to attachment bundle reports")
+        for bundle_id, bundle in bundle_reports.items():
+            paired_report_id = str(bundle.get("paired_report_id", ""))
+            if paired_report_id not in reports:
+                raise ValueError(f"attachment bundle has no paired supply report: {bundle_id}")
+            bundle_receipt = received_by_report[bundle_id]
+            paired_receipt = received_by_report[paired_report_id]
+            if bundle_receipt.get("target_group") in {"sales", "sales_group"}:
+                raise ValueError("external sales group must not receive attachment bundles")
+            if bundle_receipt.get("target_group") != paired_receipt.get("target_group"):
+                raise ValueError("attachment bundle must use the paired supply report route")
+
         for item in reports.values():
             if item.get("state") == "APPROVED_FOR_DELIVERY":
                 _transition(item, "DELIVERED", REPORT_TRANSITIONS)
@@ -354,8 +435,6 @@ class RunStateStore:
         """Commit RUN_COMPLETE only after delivery and the final run brief."""
         ledger = self.read_ledger()
         current = self.status_summary(ledger)
-        if current.get("tab_closure_state") != "DEDICATED_TABS_CLOSED":
-            raise ValueError("RUN_COMPLETE requires DEDICATED_TABS_CLOSED")
         if current.get("run_completion_state") != "DELIVERY_COMPLETE":
             raise ValueError("RUN_COMPLETE requires completed enterprise-group delivery")
         receipt = _read_json(self.run_dir / "receipts" / "delivery_receipts.json")
@@ -393,77 +472,6 @@ class RunStateStore:
         if refreshed.get("run_completion_state") != "RUN_COMPLETE":
             raise ValueError("run is not complete after brief and cursor reconciliation")
         return refreshed
-
-    def register_dedicated_tabs(
-        self,
-        *,
-        okki_tab_id: str | None = None,
-        gpt_tab_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Register only run-owned dedicated tabs as eventual cleanup targets."""
-        role_ids = {"OKKI": okki_tab_id, "GPT": gpt_tab_id}
-        role_ids = {role: str(tab_id).strip() for role, tab_id in role_ids.items() if tab_id}
-        if not role_ids or any(not tab_id for tab_id in role_ids.values()):
-            raise ValueError("at least one dedicated tab id is required")
-        ledger = self.read_ledger()
-        cleanup = ledger["tab_closure"]
-        if cleanup.get("state") == "DEDICATED_TABS_CLOSED":
-            raise InvalidTransition("cannot register tabs after DEDICATED_TABS_CLOSED")
-        tabs = cleanup.setdefault("tabs", {})
-        required = cleanup.setdefault("required_tab_ids", [])
-        for role, tab_id in role_ids.items():
-            existing = tabs.get(tab_id)
-            if existing and existing.get("owner_run_id") != ledger["run_id"]:
-                raise ValueError("dedicated tab belongs to a different run")
-            tabs[tab_id] = {
-                "role": role,
-                "owner_run_id": ledger["run_id"],
-                "state": existing.get("state", "OPEN") if existing else "OPEN",
-                "registered_at": existing.get("registered_at") if existing else datetime.now().astimezone().isoformat(timespec="seconds"),
-                "closed_at": existing.get("closed_at") if existing else None,
-                "close_result": existing.get("close_result") if existing else None,
-            }
-            if tab_id not in required:
-                required.append(tab_id)
-        cleanup["state"] = "DEDICATED_TABS_OPEN"
-        cleanup["closed_tab_ids"] = [
-            tab_id for tab_id in required if tabs.get(tab_id, {}).get("state") == "CLOSED"
-        ]
-        self._write_ledger(ledger)
-        return dict(cleanup)
-
-    def record_tab_closed(self, tab_id: str, *, close_result: str) -> dict[str, Any]:
-        """Record browser-verified absence for one registered run-owned tab."""
-        tab_id = str(tab_id).strip()
-        if close_result not in {"CLOSED_AND_ABSENT", "ALREADY_ABSENT"}:
-            raise ValueError("close_result must prove the dedicated tab is absent")
-        ledger = self.read_ledger()
-        cleanup = ledger["tab_closure"]
-        tab = cleanup.get("tabs", {}).get(tab_id)
-        if tab is None or tab_id not in cleanup.get("required_tab_ids", []):
-            raise ValueError("tab id is not a registered dedicated cleanup target")
-        if tab.get("owner_run_id") != ledger["run_id"]:
-            raise ValueError("dedicated tab owner_run_id mismatch")
-        tab.update(
-            {
-                "state": "CLOSED",
-                "close_result": close_result,
-                "closed_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-            }
-        )
-        required = cleanup.get("required_tab_ids", [])
-        cleanup["closed_tab_ids"] = [
-            required_id
-            for required_id in required
-            if cleanup["tabs"].get(required_id, {}).get("state") == "CLOSED"
-        ]
-        cleanup["state"] = (
-            "DEDICATED_TABS_CLOSED"
-            if required and set(cleanup["closed_tab_ids"]) == set(required)
-            else "DEDICATED_TABS_OPEN"
-        )
-        self._write_ledger(ledger)
-        return dict(cleanup)
 
     def reconcile(self) -> dict[str, Any]:
         """Regenerate derived state from the canonical ledger without external actions."""
@@ -580,6 +588,109 @@ class RunStateStore:
         self._write_ledger(ledger)
         return True
 
+    def register_attachment_job(
+        self,
+        attachment_job_id: str,
+        *,
+        source_mail_id: str,
+        ordinal: int,
+        original_filename: str,
+        media_type: str,
+        source_sha256: str,
+        size_bytes: int | None = None,
+    ) -> dict[str, Any]:
+        if not attachment_job_id or not source_mail_id or ordinal <= 0:
+            raise ValueError("attachment job identity, source mail and positive ordinal are required")
+        if not original_filename or not media_type:
+            raise ValueError("attachment filename and media type are required")
+        if len(source_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in source_sha256):
+            raise ValueError("source_sha256 must be lowercase SHA-256")
+        if size_bytes is not None and size_bytes < 0:
+            raise ValueError("size_bytes must be non-negative")
+        ledger = self.read_ledger()
+        if source_mail_id not in ledger.get("mails", {}):
+            raise ValueError("attachment references an unknown source mail")
+        jobs = ledger.setdefault("attachment_jobs", {})
+        candidate = {
+            "job_type": "ATTACHMENT_TRANSLATION",
+            "state": "DISCOVERED",
+            "history": ["DISCOVERED"],
+            "source_mail_ids": [source_mail_id],
+            "ordinal": ordinal,
+            "original_filename": Path(original_filename).name,
+            "media_type": media_type,
+            "source_sha256": source_sha256,
+            "size_bytes": size_bytes,
+            "artifacts": {},
+            "non_blocking": False,
+        }
+        existing = jobs.get(attachment_job_id)
+        if existing is not None:
+            immutable = (
+                existing.get("source_mail_ids"),
+                existing.get("ordinal"),
+                existing.get("original_filename"),
+                existing.get("media_type"),
+                existing.get("source_sha256"),
+                existing.get("size_bytes"),
+            )
+            expected = (
+                [source_mail_id], ordinal, Path(original_filename).name,
+                media_type, source_sha256, size_bytes,
+            )
+            if immutable != expected:
+                raise ValueError("attachment_job_id already exists with different immutable input")
+            return dict(existing)
+        jobs[attachment_job_id] = candidate
+        self._write_ledger(ledger)
+        return dict(candidate)
+
+    def transition_attachment(self, attachment_job_id: str, target: str) -> dict[str, Any]:
+        ledger = self.read_ledger()
+        try:
+            item = ledger["attachment_jobs"][attachment_job_id]
+        except KeyError as exc:
+            raise KeyError(f"unknown attachment_job_id: {attachment_job_id}") from exc
+        if _transition(item, target, ATTACHMENT_TRANSITIONS):
+            item["non_blocking"] = target in {"EXCLUDED_COMPRESSED", "QUARANTINED"}
+            self._write_ledger(ledger)
+        return dict(item)
+
+    def record_attachment_artifact(
+        self,
+        attachment_job_id: str,
+        *,
+        stage: str,
+        path: str,
+        sha256: str,
+        page_count: int | None = None,
+    ) -> dict[str, Any]:
+        if stage not in {"source", "extracted", "translated", "redacted", "rendered"}:
+            raise ValueError("unknown attachment artifact stage")
+        if len(sha256) != 64 or any(ch not in "0123456789abcdef" for ch in sha256):
+            raise ValueError("attachment artifact SHA-256 must be lowercase")
+        if page_count is not None and page_count <= 0:
+            raise ValueError("page_count must be positive")
+        ledger = self.read_ledger()
+        try:
+            item = ledger["attachment_jobs"][attachment_job_id]
+        except KeyError as exc:
+            raise KeyError(f"unknown attachment_job_id: {attachment_job_id}") from exc
+        candidate = Path(path)
+        artifact = {
+            "path": str(candidate if candidate.is_absolute() else (self.run_dir / candidate).resolve()),
+            "sha256": sha256,
+            "page_count": page_count,
+        }
+        existing = item.setdefault("artifacts", {}).get(stage)
+        if existing is not None and existing != artifact:
+            raise ValueError("attachment stage artifact already exists with different immutable input")
+        item["artifacts"][stage] = artifact
+        if stage == "rendered":
+            item["rendered_pdf_path"] = artifact["path"]
+        self._write_ledger(ledger)
+        return dict(item)
+
     def register_report(
         self,
         report_id: str,
@@ -588,16 +699,20 @@ class RunStateStore:
         *,
         source_mail_ids: list[str] | None = None,
         gpt_job_id: str | None = None,
+        attachment_job_ids: list[str] | None = None,
+        paired_report_id: str | None = None,
     ) -> dict[str, Any]:
         if not report_id or not client_key.startswith("entity-") or audience not in {
             "外销员版",
             "供应链技术版",
             "询盘汇总外销员版",
             "询盘汇总供应链技术版",
+            "供应链附件合并件",
         }:
             raise ValueError("valid report_id, client_key and audience are required")
         ledger = self.read_ledger()
         customer_report = audience in {"外销员版", "供应链技术版"}
+        attachment_bundle = audience == "供应链附件合并件"
         source_mail_ids = list(source_mail_ids or [])
         if customer_report:
             if not source_mail_ids or len(source_mail_ids) != len(set(source_mail_ids)):
@@ -607,6 +722,22 @@ class RunStateStore:
             job = ledger.get("gpt_jobs", {}).get(gpt_job_id or "")
             if job is None or job.get("source_mail_ids") != source_mail_ids:
                 raise ValueError("customer report requires one matching GPT job")
+        attachment_job_ids = list(attachment_job_ids or [])
+        if attachment_bundle:
+            if not source_mail_ids or len(source_mail_ids) != len(set(source_mail_ids)):
+                raise ValueError("attachment bundle requires unique source_mail_ids")
+            if not attachment_job_ids or len(attachment_job_ids) != len(set(attachment_job_ids)):
+                raise ValueError("attachment bundle requires unique attachment_job_ids")
+            if any(mail_id not in ledger.get("mails", {}) for mail_id in source_mail_ids):
+                raise ValueError("attachment bundle references an unknown source mail")
+            jobs = ledger.get("attachment_jobs", {})
+            if any(job_id not in jobs for job_id in attachment_job_ids):
+                raise ValueError("attachment bundle references an unknown attachment job")
+            paired = ledger.get("reports", {}).get(paired_report_id or "")
+            if paired is None or paired.get("audience") != "供应链技术版":
+                raise ValueError("attachment bundle requires one paired supply report")
+            if paired.get("source_mail_ids") != source_mail_ids:
+                raise ValueError("attachment bundle and supply report must use the same source mails")
         reports = ledger.setdefault("reports", {})
         existing = reports.get(report_id)
         candidate = {
@@ -616,6 +747,9 @@ class RunStateStore:
             "audience": audience,
             "source_mail_ids": source_mail_ids,
             "gpt_job_id": gpt_job_id,
+            "attachment_job_ids": attachment_job_ids,
+            "paired_report_id": paired_report_id,
+            "artifact_kind": "ATTACHMENT_BUNDLE" if attachment_bundle else "INQUIRY_REPORT",
         }
         if existing is not None:
             if (
@@ -623,7 +757,12 @@ class RunStateStore:
                 existing.get("audience"),
                 existing.get("source_mail_ids", []),
                 existing.get("gpt_job_id"),
-            ) != (client_key, audience, source_mail_ids, gpt_job_id):
+                existing.get("attachment_job_ids", []),
+                existing.get("paired_report_id"),
+            ) != (
+                client_key, audience, source_mail_ids, gpt_job_id,
+                attachment_job_ids, paired_report_id,
+            ):
                 raise ValueError("report_id already exists with different immutable input")
             return dict(existing)
         reports[report_id] = candidate
@@ -642,16 +781,29 @@ class RunStateStore:
                 for mail_id in item["source_mail_ids"]
             ):
                 raise InvalidTransition("CUSTOMER_READY requires all source mails CLOSED")
+            if item.get("artifact_kind") == "ATTACHMENT_BUNDLE":
+                jobs = ledger.get("attachment_jobs", {})
+                source_mail_ids = set(item.get("source_mail_ids", []))
+                relevant = {
+                    job_id: job
+                    for job_id, job in jobs.items()
+                    if source_mail_ids.intersection(job.get("source_mail_ids", []))
+                }
+                if any(
+                    job.get("state") not in ATTACHMENT_NON_BLOCKING_TERMINAL
+                    for job in relevant.values()
+                ):
+                    raise InvalidTransition("attachment bundle requires every source attachment terminal")
+                validated = {
+                    job_id for job_id, job in relevant.items() if job.get("state") == "VALIDATED"
+                }
+                if validated != set(item.get("attachment_job_ids", [])):
+                    raise InvalidTransition("attachment bundle must contain every validated attachment")
         if target in {"SNAPSHOT_FROZEN", "BUILT", "VALIDATED", "APPROVED_FOR_DELIVERY", "DELIVERED"} and item.get("source_mail_ids"):
-            gpt_job = ledger.get("gpt_jobs", {}).get(item.get("gpt_job_id"), {})
-            if gpt_job.get("state") != "CAPTURED":
-                raise InvalidTransition("GPT_REQUIRED_FOR_PDF: linked GPT job must be CAPTURED")
-        if target == "APPROVED_FOR_DELIVERY":
-            cleanup_state = ledger.get("tab_closure", {}).get("state")
-            if cleanup_state != "DEDICATED_TABS_CLOSED":
-                raise InvalidTransition(
-                    "APPROVED_FOR_DELIVERY requires DEDICATED_TABS_CLOSED"
-                )
+            if item.get("artifact_kind") != "ATTACHMENT_BUNDLE":
+                gpt_job = ledger.get("gpt_jobs", {}).get(item.get("gpt_job_id"), {})
+                if gpt_job.get("state") != "CAPTURED":
+                    raise InvalidTransition("GPT_REQUIRED_FOR_PDF: linked GPT job must be CAPTURED")
         if _transition(item, target, REPORT_TRANSITIONS):
             self._write_ledger(ledger)
         return dict(item)
@@ -783,6 +935,26 @@ def _build_parser() -> argparse.ArgumentParser:
     transition_gpt.add_argument("--run-dir", type=Path, required=True)
     transition_gpt.add_argument("--gpt-job-id", required=True)
     transition_gpt.add_argument("--target", required=True)
+    register_attachment = subparsers.add_parser("register-attachment")
+    register_attachment.add_argument("--run-dir", type=Path, required=True)
+    register_attachment.add_argument("--attachment-job-id", required=True)
+    register_attachment.add_argument("--source-mail-id", required=True)
+    register_attachment.add_argument("--ordinal", type=int, required=True)
+    register_attachment.add_argument("--original-filename", required=True)
+    register_attachment.add_argument("--media-type", required=True)
+    register_attachment.add_argument("--source-sha256", required=True)
+    register_attachment.add_argument("--size-bytes", type=int)
+    transition_attachment = subparsers.add_parser("transition-attachment")
+    transition_attachment.add_argument("--run-dir", type=Path, required=True)
+    transition_attachment.add_argument("--attachment-job-id", required=True)
+    transition_attachment.add_argument("--target", required=True)
+    record_attachment_artifact = subparsers.add_parser("record-attachment-artifact")
+    record_attachment_artifact.add_argument("--run-dir", type=Path, required=True)
+    record_attachment_artifact.add_argument("--attachment-job-id", required=True)
+    record_attachment_artifact.add_argument("--stage", required=True)
+    record_attachment_artifact.add_argument("--path", required=True)
+    record_attachment_artifact.add_argument("--sha256", required=True)
+    record_attachment_artifact.add_argument("--page-count", type=int)
     register_report = subparsers.add_parser("register-report")
     register_report.add_argument("--run-dir", type=Path, required=True)
     register_report.add_argument("--report-id", required=True)
@@ -790,18 +962,12 @@ def _build_parser() -> argparse.ArgumentParser:
     register_report.add_argument("--audience", required=True)
     register_report.add_argument("--source-mail-id", action="append")
     register_report.add_argument("--gpt-job-id")
+    register_report.add_argument("--attachment-job-id", action="append")
+    register_report.add_argument("--paired-report-id")
     transition_report = subparsers.add_parser("transition-report")
     transition_report.add_argument("--run-dir", type=Path, required=True)
     transition_report.add_argument("--report-id", required=True)
     transition_report.add_argument("--target", required=True)
-    register_tabs = subparsers.add_parser("register-dedicated-tabs")
-    register_tabs.add_argument("--run-dir", type=Path, required=True)
-    register_tabs.add_argument("--okki-tab-id")
-    register_tabs.add_argument("--gpt-tab-id")
-    close_tab = subparsers.add_parser("record-tab-closed")
-    close_tab.add_argument("--run-dir", type=Path, required=True)
-    close_tab.add_argument("--tab-id", required=True)
-    close_tab.add_argument("--close-result", required=True)
     record_artifact = subparsers.add_parser("record-report-artifact")
     record_artifact.add_argument("--run-dir", type=Path, required=True)
     record_artifact.add_argument("--report-id", required=True)
@@ -869,6 +1035,28 @@ def main() -> int:
         )
     elif args.command == "transition-gpt":
         result = RunStateStore(args.run_dir).transition_gpt(args.gpt_job_id, args.target)
+    elif args.command == "register-attachment":
+        result = RunStateStore(args.run_dir).register_attachment_job(
+            args.attachment_job_id,
+            source_mail_id=args.source_mail_id,
+            ordinal=args.ordinal,
+            original_filename=args.original_filename,
+            media_type=args.media_type,
+            source_sha256=args.source_sha256,
+            size_bytes=args.size_bytes,
+        )
+    elif args.command == "transition-attachment":
+        result = RunStateStore(args.run_dir).transition_attachment(
+            args.attachment_job_id, args.target
+        )
+    elif args.command == "record-attachment-artifact":
+        result = RunStateStore(args.run_dir).record_attachment_artifact(
+            args.attachment_job_id,
+            stage=args.stage,
+            path=args.path,
+            sha256=args.sha256,
+            page_count=args.page_count,
+        )
     elif args.command == "register-report":
         result = RunStateStore(args.run_dir).register_report(
             args.report_id,
@@ -876,18 +1064,11 @@ def main() -> int:
             args.audience,
             source_mail_ids=args.source_mail_id,
             gpt_job_id=args.gpt_job_id,
+            attachment_job_ids=args.attachment_job_id,
+            paired_report_id=args.paired_report_id,
         )
     elif args.command == "transition-report":
         result = RunStateStore(args.run_dir).transition_report(args.report_id, args.target)
-    elif args.command == "register-dedicated-tabs":
-        result = RunStateStore(args.run_dir).register_dedicated_tabs(
-            okki_tab_id=args.okki_tab_id,
-            gpt_tab_id=args.gpt_tab_id,
-        )
-    elif args.command == "record-tab-closed":
-        result = RunStateStore(args.run_dir).record_tab_closed(
-            args.tab_id, close_result=args.close_result
-        )
     elif args.command == "record-report-artifact":
         result = RunStateStore(args.run_dir).record_report_artifact(
             args.report_id,

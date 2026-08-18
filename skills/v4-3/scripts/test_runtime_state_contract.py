@@ -17,12 +17,6 @@ from runtime_state import (
 )
 
 
-def _close_dedicated_tabs(store: RunStateStore) -> None:
-    store.register_dedicated_tabs(okki_tab_id="okki-tab", gpt_tab_id="gpt-tab")
-    store.record_tab_closed("okki-tab", close_result="CLOSED_AND_ABSENT")
-    store.record_tab_closed("gpt-tab", close_result="CLOSED_AND_ABSENT")
-
-
 def test_initialize_run_creates_lean_standard_artifacts(tmp_path: Path) -> None:
     store = RunStateStore.initialize(
         tmp_path,
@@ -191,7 +185,6 @@ def test_report_state_requires_snapshot_before_build(tmp_path: Path) -> None:
     with pytest.raises(InvalidTransition):
         store.transition_report("report-1", "BUILT")
 
-    _close_dedicated_tabs(store)
     for state in ("SNAPSHOT_FROZEN", "BUILT", "VALIDATED", "APPROVED_FOR_DELIVERY"):
         store.transition_report("report-1", state)
     assert store.read_ledger()["reports"]["report-1"]["state"] == "APPROVED_FOR_DELIVERY"
@@ -262,7 +255,6 @@ def test_completed_delivery_waits_for_brief_before_run_complete(tmp_path: Path) 
         "report-1", "entity-" + "a" * 32, "外销员版",
         source_mail_ids=["mail-a"], gpt_job_id="g1",
     )
-    _close_dedicated_tabs(store)
     for state in (
         "CUSTOMER_READY", "SNAPSHOT_FROZEN", "BUILT", "VALIDATED",
         "APPROVED_FOR_DELIVERY",

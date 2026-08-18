@@ -202,6 +202,23 @@ def validate_source_snapshot(snapshot: Mapping[str, Any]) -> list[str]:
     notes = snapshot.get("sales_note_ids")
     if not isinstance(notes, Mapping) or set(notes) != set(expected.audiences) or len(set(notes.values())) != len(expected.audiences):
         errors.append("计划受众的销售寄语 ID 必须完整且不同")
+    attachment_ids = snapshot.get("attachment_job_ids", [])
+    if not isinstance(attachment_ids, list) or len(attachment_ids) != len(set(attachment_ids)):
+        errors.append("attachment_job_ids 必须为不重复列表")
+        attachment_ids = []
+    if attachment_ids:
+        attachment_hashes = snapshot.get("attachment_stage_sha256")
+        if not isinstance(attachment_hashes, Mapping) or set(attachment_hashes) != set(attachment_ids):
+            errors.append("attachment_stage_sha256 与 attachment_job_ids 不对应")
+        else:
+            for attachment_id, stages in attachment_hashes.items():
+                required_stages = {"source", "translated", "redacted", "rendered"}
+                if not isinstance(stages, Mapping) or not required_stages <= set(stages):
+                    errors.append(f"附件阶段哈希不完整：{attachment_id}")
+                elif not all(_is_sha256(stages[key]) for key in required_stages):
+                    errors.append(f"附件阶段哈希格式错误：{attachment_id}")
+        if not _is_sha256(snapshot.get("attachment_manifest_sha256")):
+            errors.append("存在附件时必须冻结 attachment_manifest_sha256")
     return errors
 
 

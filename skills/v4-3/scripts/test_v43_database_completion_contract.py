@@ -31,12 +31,6 @@ def _close_mail(store: rs.RunStateStore, mail_id: str) -> None:
         store.transition_mail(mail_id, state)
 
 
-def _close_dedicated_tabs(store: rs.RunStateStore) -> None:
-    store.register_dedicated_tabs(okki_tab_id="okki-tab", gpt_tab_id="gpt-tab")
-    store.record_tab_closed("okki-tab", close_result="CLOSED_AND_ABSENT")
-    store.record_tab_closed("gpt-tab", close_result="CLOSED_AND_ABSENT")
-
-
 def test_sqlite_database_classifies_mail_across_run_ids(tmp_path: Path) -> None:
     database = _database_class()(tmp_path / "v42_mail_index.sqlite3")
     database.register_run("run-1", "2026-08-17T00:00:00+08:00", "2026-08-17T00:20:00+08:00")
@@ -178,7 +172,6 @@ def test_mail_report_status_requires_both_audiences_to_reach_terminal_state(tmp_
         )
         for state in ("CUSTOMER_READY", "SNAPSHOT_FROZEN", "BUILT", "VALIDATED"):
             store.transition_report(report_id, state)
-    _close_dedicated_tabs(store)
     store.transition_report("sales", "APPROVED_FOR_DELIVERY")
     store.transition_report("sales", "DELIVERED")
 
@@ -219,7 +212,6 @@ def test_delivery_alone_is_not_run_complete_until_brief_is_completed(tmp_path: P
         source_mail_ids=["mail-1"],
         gpt_job_id="gpt-1",
     )
-    _close_dedicated_tabs(store)
     for state in (
         "CUSTOMER_READY",
         "SNAPSHOT_FROZEN",
@@ -337,6 +329,65 @@ def test_bootstrap_imports_historical_mail_background_report_and_delivery(tmp_pa
     assert lookup["background_status"] == "COMPLETED"
     assert lookup["report_status"] == "COMPLETED"
     assert lookup["wecom_status"] == "PUSHED"
+
+
+def test_bootstrap_does_not_duplicate_manifest_file_already_tracked_by_report_id(tmp_path: Path) -> None:
+    run_dir = tmp_path / "managed-complete-run"
+    (run_dir / "receipts").mkdir(parents=True)
+    report_name = "Example Cement_A_询盘分析报告_外销员版_20260817.pdf"
+    report_path = run_dir / report_name
+    ledger = {
+        "schema_version": "4.3-runtime-1",
+        "run_id": "managed-complete-run",
+        "window": {"start": "2026-08-17T00:00:00+08:00", "end": "2026-08-17T00:20:00+08:00"},
+        "mails": {"mail-1": {"state": "CLOSED", "body_sha256": "a" * 64}},
+        "gpt_jobs": {},
+        "reports": {
+            "report-1": {
+                "state": "DELIVERED",
+                "source_mail_ids": ["mail-1"],
+                "client_key": "entity-example",
+                "audience": "外销员版",
+                "filename": report_name,
+                "pdf_path": str(report_path),
+                "pdf_sha256": "b" * 64,
+            }
+        },
+    }
+    (run_dir / "run_ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
+    source = {"clients": [{"mail_id": "mail-1", "company": "Example Cement", "alias": "EXAM"}]}
+    (run_dir / "report_source_data.json").write_text(json.dumps(source), encoding="utf-8")
+    manifest = {"reports": [{"file": str(report_path), "audience": "外销员版", "sha256": "b" * 64}]}
+    (run_dir / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    receipt = {
+        "status": "complete",
+        "routes": {
+            "sales": {
+                "files": [
+                    {
+                        "filename": report_name,
+                        "status": "SEND_SUCCEEDED",
+                        "delivery_id": "delivery-1",
+                    }
+                ]
+            }
+        },
+    }
+    (run_dir / "receipts" / "delivery_receipts.json").write_text(
+        json.dumps(receipt), encoding="utf-8"
+    )
+
+    database = _database_class()(tmp_path / "v42_mail_index.sqlite3")
+    database.bootstrap_from_runs_root(tmp_path)
+    with database._connect() as connection:
+        report_ids = [
+            row["report_id"]
+            for row in connection.execute(
+                "SELECT report_id FROM reports WHERE run_id=? ORDER BY report_id",
+                ("managed-complete-run",),
+            ).fetchall()
+        ]
+    assert report_ids == ["report-1"]
 
 
 def test_bootstrap_never_grandfathers_a_database_managed_incomplete_run(tmp_path: Path) -> None:

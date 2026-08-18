@@ -4,7 +4,7 @@
   "authorization_mode": "standing_active",
   "standing_authorized_at_beijing": "2026-08-13T23:00:00+08:00",
   "routing_policy_effective_scope": "next_new_frozen_window_run_only_no_historical_regeneration_or_resend",
-  "authorization_scope": "V4-3 formal internal PDFs routed to the sales group and group_1 through group_5 after all per-file final gates pass",
+  "authorization_scope": "V4-3 formal internal PDFs and validated supply attachment bundles routed to the sales group and group_1 through group_5 after all per-file final gates pass",
   "require_per_run_user_confirmation": false,
   "delivery_id_formula": "SHA256(run_id|slot|audience|basename|pdf_sha256)",
   "unknown_result_policy": "do_not_auto_retry",
@@ -35,7 +35,7 @@
     {
       "slot": "group_1",
       "environment_variable": "CEMENT_WECHAT_WEBHOOK_KEY",
-      "audience": "供应链技术版AA/A/B/C级水泥、SCM、骨料、仓储及升级改造",
+      "audience": "供应链技术版及其附件中文翻译合并件：AA/A/B/C级水泥、SCM、骨料、仓储及升级改造",
       "enabled": true,
       "binding_verified_at_beijing": "2026-08-17T00:00:00+08:00",
       "binding_verification_basis": "user_confirmed_mapping"
@@ -43,7 +43,7 @@
     {
       "slot": "group_2",
       "environment_variable": "LIME_WECHAT_WEBHOOK_KEY",
-      "audience": "供应链技术版AA/A/B/C级钙镁产业链",
+      "audience": "供应链技术版及其附件中文翻译合并件：AA/A/B/C级钙镁产业链",
       "enabled": true,
       "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
       "binding_verification_basis": "user_confirmed_mapping_and_successful_delivery"
@@ -51,7 +51,7 @@
     {
       "slot": "group_3",
       "environment_variable": "TAN_WECHAT_WEBHOOK_KEY",
-      "audience": "供应链技术版AA/A/B/C级碳化、活化、再生、固废及相关外热窑",
+      "audience": "供应链技术版及其附件中文翻译合并件：AA/A/B/C级碳化、活化、再生、固废及相关外热窑",
       "enabled": true,
       "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
       "binding_verification_basis": "user_confirmed_mapping; solid_waste_route_added_on_2026-08-14"
@@ -59,7 +59,7 @@
     {
       "slot": "group_4",
       "environment_variable": "CONCRETE_WECHAT_WEBHOOK_KEY",
-      "audience": "供应链技术版AA/A/B/C级混凝土、通用非核心及通用MRO",
+      "audience": "供应链技术版及其附件中文翻译合并件：AA/A/B/C级混凝土、通用非核心及通用MRO",
       "enabled": true,
       "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
       "binding_verification_basis": "user_confirmed_mapping_and_successful_delivery"
@@ -67,7 +67,7 @@
     {
       "slot": "group_5",
       "environment_variable": "C_LEVEL_WECHAT_WEBHOOK_KEY",
-      "audience": "供应链询盘汇总及仅C1级供应链技术版三段式询盘分析报告（不运行完整九章）",
+      "audience": "供应链询盘汇总、仅C1级供应链技术版三段式询盘分析报告及其附件中文翻译合并件（不运行完整九章）",
       "enabled": true,
       "binding_verified_at_beijing": "2026-08-13T23:00:00+08:00",
       "binding_verification_basis": "user_confirmed_mapping_and_successful_delivery"

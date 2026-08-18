@@ -77,6 +77,7 @@ class WorkflowDatabase:
                 CREATE TABLE IF NOT EXISTS background_jobs (
                     run_id TEXT NOT NULL,
                     job_id TEXT NOT NULL,
+                    job_type TEXT NOT NULL DEFAULT 'GPT_PART3',
                     source_mail_ids TEXT NOT NULL,
                     state TEXT NOT NULL,
                     prompt_sha256 TEXT,
@@ -117,6 +118,13 @@ class WorkflowDatabase:
                 );
                 """
             )
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(background_jobs)")
+            }
+            if "job_type" not in columns:
+                connection.execute(
+                    "ALTER TABLE background_jobs ADD COLUMN job_type TEXT NOT NULL DEFAULT 'GPT_PART3'"
+                )
             self._migrate_two_table_index(connection)
 
     def _migrate_two_table_index(self, connection: sqlite3.Connection) -> None:
@@ -399,7 +407,18 @@ class WorkflowDatabase:
         window = ledger["window"]
         self.register_run(run_id, str(window["start"]), str(window["end"]))
         mails = {str(key): value for key, value in ledger.get("mails", {}).items() if isinstance(value, Mapping)}
-        jobs = {str(key): value for key, value in ledger.get("gpt_jobs", {}).items() if isinstance(value, Mapping)}
+        jobs = {
+            str(key): {**value, "job_type": "GPT_PART3"}
+            for key, value in ledger.get("gpt_jobs", {}).items()
+            if isinstance(value, Mapping)
+        }
+        jobs.update(
+            {
+                str(key): {**value, "job_type": "ATTACHMENT_TRANSLATION"}
+                for key, value in ledger.get("attachment_jobs", {}).items()
+                if isinstance(value, Mapping)
+            }
+        )
         reports = {str(key): value for key, value in ledger.get("reports", {}).items() if isinstance(value, Mapping)}
 
         for mail_id, item in mails.items():
@@ -418,19 +437,22 @@ class WorkflowDatabase:
                 connection.execute(
                     """
                     INSERT INTO background_jobs(
-                        run_id,job_id,source_mail_ids,state,prompt_sha256,response_path,
+                        run_id,job_id,job_type,source_mail_ids,state,prompt_sha256,response_path,
                         non_blocking,superseded_by,updated_at
-                    ) VALUES(?,?,?,?,?,?,?,?,?)
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(run_id,job_id) DO UPDATE SET
-                        source_mail_ids=excluded.source_mail_ids,state=excluded.state,
+                        job_type=excluded.job_type,source_mail_ids=excluded.source_mail_ids,state=excluded.state,
                         prompt_sha256=excluded.prompt_sha256,response_path=excluded.response_path,
                         non_blocking=excluded.non_blocking,superseded_by=excluded.superseded_by,
                         updated_at=excluded.updated_at
                     """,
                     (
-                        run_id, job_id, _json_ids(item.get("source_mail_ids")),
-                        str(item.get("state", "READY_TO_SUBMIT")), item.get("prompt_sha256"),
-                        item.get("response_path"), int(bool(item.get("non_blocking"))),
+                        run_id, job_id, item.get("job_type", "GPT_PART3"),
+                        _json_ids(item.get("source_mail_ids")),
+                        str(item.get("state", "READY_TO_SUBMIT")),
+                        item.get("prompt_sha256") or item.get("source_sha256"),
+                        item.get("response_path") or item.get("rendered_pdf_path"),
+                        int(bool(item.get("non_blocking"))),
                         item.get("superseded_by"), now,
                     ),
                 )
@@ -584,6 +606,13 @@ class WorkflowDatabase:
                 for item in route.get("files", []):
                     if isinstance(item, Mapping) and item.get("filename"):
                         receipt_by_filename[str(item["filename"])] = (str(group), item)
+            tracked_report_filenames = {
+                Path(str(filename)).name
+                for report in ledger.get("reports", {}).values()
+                if isinstance(report, Mapping)
+                for filename in (report.get("filename") or report.get("pdf_path"),)
+                if filename
+            }
             with self._connect() as connection:
                 for client in clients:
                     mail_id = str(client["mail_id"])
@@ -593,6 +622,8 @@ class WorkflowDatabase:
                     ]
                     for item in manifest_reports:
                         path = str(item["file"])
+                        if Path(path).name in tracked_report_filenames:
+                            continue
                         if not any(Path(path).name.casefold().startswith(name) for name in names):
                             continue
                         report_id = "legacy-" + hashlib.sha256(
